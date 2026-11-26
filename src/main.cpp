@@ -500,7 +500,7 @@ namespace {
 
         b2FixtureDef segFixture;
         segFixture.shape = &segShape;
-        segFixture.density = 0.5f;
+        segFixture.density = 0.05f;
         segFixture.friction = 0.1f;
         segFixture.filter.categoryBits = kCategoryLine;
         segFixture.filter.maskBits = kCategoryGround;
@@ -531,7 +531,7 @@ namespace {
 
             b2BodyDef segDef = makeUnderwaterBodyDef(segCenter, 0.2f);
             segDef.angle = segAngle;
-            segDef.linearDamping = 4.0f;
+            segDef.linearDamping = 1.0f;
 
             b2Body* segment = world.CreateBody(&segDef);
             segment->CreateFixture(&segFixture);
@@ -825,6 +825,10 @@ int main() {
         // Spawn right at the rod anchor
         b2Vec2 rodAnchorPos(kRodAnchorX, kRodAnchorY);
         Magnet magnet = createMagnet(world, rodAnchorPos);
+		//plunge the magnet downward at a fixed speed to start the game
+        b2Vec2 plungeVelocity(0.0f, -60.0f);
+        magnet.vel = plungeVelocity;
+        magnet.body->SetLinearVelocity(plungeVelocity);
         FishingLine fishingLine = createFishingLine(world, rodAnchorPos, magnet.body);
 
 
