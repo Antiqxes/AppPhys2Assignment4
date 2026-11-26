@@ -11,6 +11,10 @@
 #include <vector>
 #include<deque>
 
+#define NOMINMAX
+#include <windows.h>
+#pragma comment(lib, "User32.lib")
+
 #include "core/glfw_context.h"
 #include "core/input.h"
 #include "core/window.h"
@@ -316,7 +320,7 @@ namespace {
         magnet.acc = newAcc;
 
         float speed = magnet.vel.Length();
-        if (speed > kMagnetMaxSpeed) {
+        if (input.move.LengthSquared() > 0.0f && speed > kMagnetMaxSpeed) {
             magnet.vel *= (kMagnetMaxSpeed / speed);
         }
 
@@ -842,6 +846,8 @@ namespace {
 
 int main() {
     try {
+        ShowWindow(GetConsoleWindow(), SW_HIDE);
+
         gfx::GlfwContext glfw;
         glfwWindowHint(GLFW_RESIZABLE, GLFW_FALSE);
         gfx::Window window({ .width = kWindowWidth, .height = kWindowHeight, .title = "Box2D" });
@@ -876,13 +882,13 @@ int main() {
         b2Vec2 rodAnchorPos(kRodAnchorX, kRodAnchorY);
         Magnet magnet = createMagnet(world, rodAnchorPos);
 		//plunge the magnet downward at a fixed speed to start the game
-        b2Vec2 plungeVelocity(0.0f, -60.0f);
+        b2Vec2 plungeVelocity(0.0f, -20.0f);
         magnet.vel = plungeVelocity;
         magnet.body->SetLinearVelocity(plungeVelocity);
         FishingLine fishingLine = createFishingLine(world, rodAnchorPos, magnet.body);
 
 
-        b2Vec2 checkpointPos(kRodAnchorX + kMaxLineLength - 20.0f, kSandRestY + 2.0f);
+        b2Vec2 checkpointPos(kRodAnchorX + kMaxLineLength - 20.0f, kSandRestY + 10.0f);
         b2Vec2 nextAnchorPos(checkpointPos.x, checkpointPos.y + 1.5f);
         Checkpoint cavesCheckpoint = createCheckpoint(world, checkpointPos, nextAnchorPos);
 
