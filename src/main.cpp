@@ -98,6 +98,7 @@ namespace {
         b2Vec2 acc{ 0.0f, 0.0f };
         b2Vec2 aimDir{ 1.0f, 0.0f };
         float dockPauseTimer = 0.0f; // Seconds remaining in docking freeze
+        bool wasDockPaused = false;
     };
 
     struct BodyData {
@@ -107,8 +108,12 @@ namespace {
     struct FishingLine {
         b2Body* anchor = nullptr;
         std::vector<b2Body*> segments;
+        b2RevoluteJoint* tipJoint = nullptr;
+        b2Vec2 tipAnchorLocal{ 0.0f, 0.0f };
         b2DistanceJoint* tensionJoint = nullptr;
+        b2Body* attachedBody = nullptr; // Tracks whether it's attached to the magnet or a checkpoint
     };
+
 
     struct SandBed {
         b2Body* container = nullptr; // Static bottom, left, and right walls
@@ -117,10 +122,10 @@ namespace {
 
     struct Checkpoint {
         b2Body* sensorBody = nullptr;
-        b2Vec2 pos{ 0.0f, 0.0f };       // Center of the deposit zone
-        b2Vec2 anchorPos{ 0.0f, 0.0f }; // Where the fishing line re-anchors once unlocked
+        b2Vec2 pos{ 0.0f, 0.0f };
         int depositedCount = 0;
         bool unlocked = false;
+        FishingLine nextLine; // Pre-spawned frozen line waiting at this checkpoint
     };
 
     constexpr float kWorldWidth = kWindowWidth / kPixelsPerMeter;
@@ -188,8 +193,8 @@ namespace {
         }
     }
 
-    void drawFishingLine(const FishingLine& line, const b2Body* magnetBody) {
-        if (line.segments.empty()) return;
+    void drawFishingLine(const FishingLine& line) {
+        if (line.segments.empty() || !line.anchor) return;
 
         b2Vec2 prevPos = line.anchor->GetPosition();
         for (const b2Body* seg : line.segments) {
@@ -197,7 +202,10 @@ namespace {
             drawLine(prevPos, currPos, 0.85f, 0.9f, 0.95f);
             prevPos = currPos;
         }
-        drawLine(prevPos, magnetBody->GetPosition(), 0.85f, 0.9f, 0.95f);
+
+        if (line.attachedBody) {
+            drawLine(prevPos, line.attachedBody->GetPosition(), 0.85f, 0.9f, 0.95f);
+        }
     }
 
     void drawSandBed(const SandBed& bed) {
@@ -299,10 +307,19 @@ namespace {
         // Freeze movement while docked
         if (magnet.dockPauseTimer > 0.0f) {
             magnet.dockPauseTimer = std::max(0.0f, magnet.dockPauseTimer - dt);
+            magnet.wasDockPaused = true;
             magnet.vel.SetZero();
             magnet.acc.SetZero();
             magnet.body->SetLinearVelocity(b2Vec2(0.0f, 0.0f));
             return;
+        }
+
+        // Launch downward right as the dock pause finishes
+        if (magnet.wasDockPaused) {
+            magnet.wasDockPaused = false;
+            constexpr float kPostDockPlungeSpeed = -12.0f; // Adjust downward push strength (m/s)
+            magnet.vel.Set(0.0f, kPostDockPlungeSpeed);
+            magnet.body->SetLinearVelocity(magnet.vel);
         }
 
 
@@ -500,17 +517,58 @@ namespace {
         }
     }
 
+    void attachFishingLineTip(b2World& world, FishingLine& line, b2Body* targetBody, b2Vec2 anchorPos) {
+        if (line.segments.empty() || !targetBody) return;
 
+        b2Body* lastSeg = line.segments.back();
 
-    FishingLine createFishingLine(b2World& world, b2Vec2 anchorPos, b2Body* magnetBody) {
+        b2RevoluteJointDef tipRevDef;
+        tipRevDef.bodyA = lastSeg;
+        tipRevDef.bodyB = targetBody;
+        tipRevDef.localAnchorA = line.tipAnchorLocal;
+        tipRevDef.localAnchorB.Set(0.0f, 0.0f);
+        tipRevDef.collideConnected = false;
+        line.tipJoint = static_cast<b2RevoluteJoint*>(world.CreateJoint(&tipRevDef));
+
+        b2DistanceJointDef distDef;
+        distDef.Initialize(line.anchor, targetBody, anchorPos, targetBody->GetPosition());
+        distDef.minLength = 0.0f;
+        distDef.maxLength = kMaxLineLength;
+        distDef.stiffness = 0.0f;
+        line.tensionJoint = static_cast<b2DistanceJoint*>(world.CreateJoint(&distDef));
+
+        line.attachedBody = targetBody;
+    }
+
+    void detachFishingLineTip(b2World& world, FishingLine& line) {
+        if (line.tipJoint) {
+            world.DestroyJoint(line.tipJoint);
+            line.tipJoint = nullptr;
+        }
+        if (line.tensionJoint) {
+            world.DestroyJoint(line.tensionJoint);
+            line.tensionJoint = nullptr;
+        }
+        line.attachedBody = nullptr;
+    }
+
+    void setFishingLineFrozen(FishingLine& line, bool frozen) {
+        b2BodyType targetType = frozen ? b2_staticBody : b2_dynamicBody;
+        for (b2Body* seg : line.segments) {
+            seg->SetType(targetType);
+            if (!frozen) {
+                seg->SetAwake(true);
+            }
+        }
+    }
+
+    FishingLine createFishingLine(b2World& world, b2Vec2 anchorPos, b2Body* targetBody) {
         FishingLine line;
 
-        // 1. Static rod/boat anchor
         b2BodyDef anchorDef;
         anchorDef.position = anchorPos;
         line.anchor = world.CreateBody(&anchorDef);
 
-        // 2. Shared shape & collision filter for line segments
         b2PolygonShape segShape;
         segShape.SetAsBox(kLineSegmentHalfThick, kLineSegmentHalfLen);
 
@@ -524,25 +582,20 @@ namespace {
         b2Body* prevBody = line.anchor;
         b2Vec2 prevAnchorLocal(0.0f, 0.0f);
 
-        // 3. Build segments along a compact spiral coil around anchorPos
         float segFullLen = kLineSegmentHalfLen * 2.0f;
         float currentAngle = 0.0f;
         b2Vec2 prevJointWorld = anchorPos;
 
         for (int i = 0; i < kLineSegments; ++i) {
-            // Spiral outward gently (radius grows from 0.25m to ~0.85m so it stays compact)
             float coilRadius = 0.25f + (0.60f * static_cast<float>(i) / static_cast<float>(kLineSegments));
-            // Advance angle by chord length so consecutive joint endpoints are exactly segFullLen apart
             float dTheta = segFullLen / std::max(coilRadius, 0.25f);
             currentAngle += dTheta;
 
             b2Vec2 nextJointWorld(anchorPos.x + coilRadius * std::cos(currentAngle),
                 anchorPos.y + coilRadius * std::sin(currentAngle));
 
-            // Center and orientation of this segment between prevJointWorld and nextJointWorld
             b2Vec2 segVec = nextJointWorld - prevJointWorld;
             b2Vec2 segCenter = prevJointWorld + 0.5f * segVec;
-            // Box local Y-axis (+kLineSegmentHalfLen = top, -kLineSegmentHalfLen = bottom)
             float segAngle = std::atan2(segVec.y, segVec.x) + (kPi * 0.5f);
 
             b2BodyDef segDef = makeUnderwaterBodyDef(segCenter, 0.2f);
@@ -557,31 +610,20 @@ namespace {
             revDef.bodyA = prevBody;
             revDef.bodyB = segment;
             revDef.localAnchorA = prevAnchorLocal;
-            revDef.localAnchorB.Set(0.0f, kLineSegmentHalfLen); // Top end at prevJointWorld
+            revDef.localAnchorB.Set(0.0f, kLineSegmentHalfLen);
             revDef.collideConnected = false;
             world.CreateJoint(&revDef);
 
             prevBody = segment;
-            prevAnchorLocal.Set(0.0f, -kLineSegmentHalfLen); // Bottom end at nextJointWorld
+            prevAnchorLocal.Set(0.0f, -kLineSegmentHalfLen);
             prevJointWorld = nextJointWorld;
         }
 
-        // 4. Attach the final coiled segment to the magnet
-        b2RevoluteJointDef magnetRevDef;
-        magnetRevDef.bodyA = prevBody;
-        magnetRevDef.bodyB = magnetBody;
-        magnetRevDef.localAnchorA = prevAnchorLocal;
-        magnetRevDef.localAnchorB.Set(0.0f, 0.0f);
-        magnetRevDef.collideConnected = false;
-        world.CreateJoint(&magnetRevDef);
+        line.tipAnchorLocal = prevAnchorLocal;
 
-        // 5. Slack-allowed DistanceJoint so heavy pulls never stretch the unspooled chain
-        b2DistanceJointDef distDef;
-        distDef.Initialize(line.anchor, magnetBody, anchorPos, magnetBody->GetPosition());
-        distDef.minLength = 0.0f;
-        distDef.maxLength = kMaxLineLength;
-        distDef.stiffness = 0.0f;
-        line.tensionJoint = static_cast<b2DistanceJoint*>(world.CreateJoint(&distDef));
+        if (targetBody != nullptr) {
+            attachFishingLineTip(world, line, targetBody, anchorPos);
+        }
 
         return line;
     }
@@ -685,10 +727,9 @@ namespace {
         }
     }
 
-    Checkpoint createCheckpoint(b2World& world, b2Vec2 zonePos, b2Vec2 newAnchorPos) {
+    Checkpoint createCheckpoint(b2World& world, b2Vec2 zonePos) {
         Checkpoint cp;
         cp.pos = zonePos;
-        cp.anchorPos = newAnchorPos;
 
         b2BodyDef bodyDef;
         bodyDef.type = b2_staticBody;
@@ -700,9 +741,13 @@ namespace {
 
         b2FixtureDef fixtureDef;
         fixtureDef.shape = &shape;
-        fixtureDef.isSensor = true; // Objects pass inside without bouncing off
+        fixtureDef.isSensor = true;
         fixtureDef.filter.categoryBits = kCategorySensor;
         cp.sensorBody->CreateFixture(&fixtureDef);
+
+        // Pre-spawn frozen line coiled at the checkpoint center
+        cp.nextLine = createFishingLine(world, zonePos, nullptr);
+        setFishingLineFrozen(cp.nextLine, true);
 
         return cp;
     }
@@ -724,13 +769,12 @@ namespace {
     }
 
     void updateCheckpoint(b2World& world, Checkpoint& cp, std::vector<b2Body*>& balls,
-        std::vector<b2Joint*>& attachedJoints, FishingLine& fishingLine,
+        std::vector<b2Joint*>& attachedJoints, std::vector<FishingLine>& fishingLines,
         Magnet& magnet) {
         if (cp.unlocked) return;
 
         std::vector<b2Body*> toDeposit;
 
-        // 1. Check all bodies currently touching the checkpoint sensor
         for (b2ContactEdge* edge = cp.sensorBody->GetContactList(); edge; edge = edge->next) {
             if (!edge->contact->IsTouching()) continue;
 
@@ -743,9 +787,7 @@ namespace {
             }
         }
 
-        // 2. Consume deposited trash balls
         for (b2Body* ball : toDeposit) {
-            // Detach from magnet if the player carried it in instead of punting it
             for (auto it = attachedJoints.begin(); it != attachedJoints.end(); ) {
                 if ((*it)->GetBodyB() == ball) {
                     world.DestroyJoint(*it);
@@ -756,43 +798,44 @@ namespace {
                 }
             }
 
-            // Remove from balls list and destroy Box2D body
             balls.erase(std::remove(balls.begin(), balls.end(), ball), balls.end());
             world.DestroyBody(ball);
 
             cp.depositedCount++;
-        } // <-- End of toDeposit loop!
+        }
 
-        // 3. Pull magnet gently toward docking center & unlock once docked
         if (cp.depositedCount >= kCheckpointRequiredTrash) {
             b2Vec2 magPos = magnet.body->GetPosition();
             b2Vec2 toCenter = cp.pos - magPos;
             float distToCenter = toCenter.Length();
 
-            // Check if the magnet is inside the checkpoint sensor bounds
             bool insideSensor = (std::abs(toCenter.x) <= kCheckpointHalfWidth &&
                 std::abs(toCenter.y) <= kCheckpointHalfHeight);
 
             if (distToCenter <= kCheckpointCenterRadius) {
                 cp.unlocked = true;
 
-                // Snap cleanly to docking center and pause velocity for 0.6 seconds
                 magnet.body->SetTransform(cp.pos, magnet.body->GetAngle());
                 magnet.body->SetLinearVelocity(b2Vec2(0.0f, 0.0f));
                 magnet.pos = cp.pos;
                 magnet.vel.SetZero();
                 magnet.acc.SetZero();
-                magnet.dockPauseTimer = 2.5f; // Adjust duration (in seconds) as desired
+                magnet.dockPauseTimer = 1.5f;
 
-                destroyFishingLine(world, fishingLine);
-                fishingLine = createFishingLine(world, cp.anchorPos, magnet.body);
+                // 1. Detach old line from magnet and attach its tip to the checkpoint
+                FishingLine& currentLine = fishingLines.back();
+                detachFishingLineTip(world, currentLine);
+                attachFishingLineTip(world, currentLine, cp.sensorBody, currentLine.anchor->GetPosition());
+
+                // 2. Unfreeze checkpoint's waiting line, attach it to the magnet, and add to vector
+                setFishingLineFrozen(cp.nextLine, false);
+                attachFishingLineTip(world, cp.nextLine, magnet.body, cp.pos);
+                fishingLines.push_back(std::move(cp.nextLine));
             }
             else if (insideSensor && distToCenter > 0.001f) {
-                // Gently pull magnet toward the docking ring
                 toCenter.Normalize();
-                constexpr float kDockPullSpeed = 2.0f; // Slow tractor-beam speed (m/s)
+                constexpr float kDockPullSpeed = 2.0f;
                 b2Vec2 currentVel = magnet.body->GetLinearVelocity();
-                // Blend current velocity slightly toward the center so it feels smooth and non-jerky
                 b2Vec2 targetVel = kDockPullSpeed * toCenter;
                 magnet.body->SetLinearVelocity(0.9f * currentVel + 0.1f * targetVel);
             }
@@ -885,12 +928,12 @@ int main() {
         b2Vec2 plungeVelocity(0.0f, -20.0f);
         magnet.vel = plungeVelocity;
         magnet.body->SetLinearVelocity(plungeVelocity);
-        FishingLine fishingLine = createFishingLine(world, rodAnchorPos, magnet.body);
 
+        std::vector<FishingLine> fishingLines;
+        fishingLines.push_back(createFishingLine(world, rodAnchorPos, magnet.body));
 
         b2Vec2 checkpointPos(kRodAnchorX + kMaxLineLength - 20.0f, kSandRestY + 10.0f);
-        b2Vec2 nextAnchorPos(checkpointPos.x, checkpointPos.y + 1.5f);
-        Checkpoint cavesCheckpoint = createCheckpoint(world, checkpointPos, nextAnchorPos);
+        Checkpoint cavesCheckpoint = createCheckpoint(world, checkpointPos);
 
         glClearColor(0.2f, 0.3f, 0.3f, 1.0f);
 
@@ -910,7 +953,7 @@ int main() {
                 applyMagnetField(world, magnet, attachedJoints, input);
                 updateSandBed(sandBed);
                 world.Step(kStepDt, kVelocityIterations, kPositionIterations);
-                updateCheckpoint(world, cavesCheckpoint, balls, attachedJoints, fishingLine, magnet);
+                updateCheckpoint(world, cavesCheckpoint, balls, attachedJoints, fishingLines, magnet);
                 magnet.pos = magnet.body->GetPosition();
                 magnet.vel = magnet.body->GetLinearVelocity();
                 accumulator -= kStepDt;
@@ -937,7 +980,12 @@ int main() {
             // Draw aim indicator line pointing toward the mouse cursor
             b2Vec2 magPos = magnet.body->GetPosition();
 
-            drawFishingLine(fishingLine, magnet.body);
+            for (const FishingLine& line : fishingLines) {
+                drawFishingLine(line);
+            }
+            if (!cavesCheckpoint.unlocked) {
+                drawFishingLine(cavesCheckpoint.nextLine);
+            }
             drawCircle(magnet.body->GetPosition(), kMagnetRadius, 0.3f, 0.7f, 1.0f);
 
             drawCheckpoint(cavesCheckpoint);
