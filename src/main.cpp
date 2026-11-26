@@ -85,14 +85,15 @@ namespace {
     constexpr int kCheckpointRequiredTrash = 5;
     constexpr float kCheckpointHalfWidth = 1.2f;
     constexpr float kCheckpointHalfHeight = 1.2f;
-    constexpr float kCheckpointCenterRadius = 0.5f;
+    constexpr float kCheckpointCenterRadius = 0.1f;
 
     struct Magnet {
         b2Body* body = nullptr;
         b2Vec2 pos{ 0.0f, 0.0f };
         b2Vec2 vel{ 0.0f, 0.0f };
         b2Vec2 acc{ 0.0f, 0.0f };
-        b2Vec2 aimDir{ 1.0f, 0.0f }; // Normalized direction pointing toward mouse
+        b2Vec2 aimDir{ 1.0f, 0.0f };
+        float dockPauseTimer = 0.0f; // Seconds remaining in docking freeze
     };
 
     struct BodyData {
@@ -282,7 +283,7 @@ namespace {
     }
 
     void updateMagnetVerlet(Magnet& magnet, const gfx::InputState& input, float dt) {
-        // 1. Update aim direction toward mouse cursor
+        // 1. Update aim direction toward mouse cursor (still works while paused)
         b2Vec2 mouseWorldPos(pixelsToMetersX(input.mousePixelPos.x),
             pixelsToMetersY(input.mousePixelPos.y));
         b2Vec2 toMouse = mouseWorldPos - magnet.body->GetPosition();
@@ -290,6 +291,16 @@ namespace {
             toMouse.Normalize();
             magnet.aimDir = toMouse;
         }
+
+        // Freeze movement while docked
+        if (magnet.dockPauseTimer > 0.0f) {
+            magnet.dockPauseTimer = std::max(0.0f, magnet.dockPauseTimer - dt);
+            magnet.vel.SetZero();
+            magnet.acc.SetZero();
+            magnet.body->SetLinearVelocity(b2Vec2(0.0f, 0.0f));
+            return;
+        }
+
 
         // 2. Velocity Verlet Step 1: Half-step velocity & full-step position
         b2Vec2 halfVel = magnet.vel + 0.5f * dt * magnet.acc;
@@ -710,7 +721,7 @@ namespace {
 
     void updateCheckpoint(b2World& world, Checkpoint& cp, std::vector<b2Body*>& balls,
         std::vector<b2Joint*>& attachedJoints, FishingLine& fishingLine,
-        b2Body* magnetBody) {
+        Magnet& magnet) {
         if (cp.unlocked) return;
 
         std::vector<b2Body*> toDeposit;
@@ -750,7 +761,7 @@ namespace {
 
         // 3. Pull magnet gently toward docking center & unlock once docked
         if (cp.depositedCount >= kCheckpointRequiredTrash) {
-            b2Vec2 magPos = magnetBody->GetPosition();
+            b2Vec2 magPos = magnet.body->GetPosition();
             b2Vec2 toCenter = cp.pos - magPos;
             float distToCenter = toCenter.Length();
 
@@ -759,19 +770,27 @@ namespace {
                 std::abs(toCenter.y) <= kCheckpointHalfHeight);
 
             if (distToCenter <= kCheckpointCenterRadius) {
-                // Docked! Unlock and re-anchor fishing line
                 cp.unlocked = true;
+
+                // Snap cleanly to docking center and pause velocity for 0.6 seconds
+                magnet.body->SetTransform(cp.pos, magnet.body->GetAngle());
+                magnet.body->SetLinearVelocity(b2Vec2(0.0f, 0.0f));
+                magnet.pos = cp.pos;
+                magnet.vel.SetZero();
+                magnet.acc.SetZero();
+                magnet.dockPauseTimer = 2.5f; // Adjust duration (in seconds) as desired
+
                 destroyFishingLine(world, fishingLine);
-                fishingLine = createFishingLine(world, cp.anchorPos, magnetBody);
+                fishingLine = createFishingLine(world, cp.anchorPos, magnet.body);
             }
             else if (insideSensor && distToCenter > 0.001f) {
                 // Gently pull magnet toward the docking ring
                 toCenter.Normalize();
                 constexpr float kDockPullSpeed = 2.0f; // Slow tractor-beam speed (m/s)
-                b2Vec2 currentVel = magnetBody->GetLinearVelocity();
+                b2Vec2 currentVel = magnet.body->GetLinearVelocity();
                 // Blend current velocity slightly toward the center so it feels smooth and non-jerky
                 b2Vec2 targetVel = kDockPullSpeed * toCenter;
-                magnetBody->SetLinearVelocity(0.9f * currentVel + 0.1f * targetVel);
+                magnet.body->SetLinearVelocity(0.9f * currentVel + 0.1f * targetVel);
             }
         }
     }
@@ -885,7 +904,7 @@ int main() {
                 applyMagnetField(world, magnet, attachedJoints, input);
                 updateSandBed(sandBed);
                 world.Step(kStepDt, kVelocityIterations, kPositionIterations);
-                updateCheckpoint(world, cavesCheckpoint, balls, attachedJoints, fishingLine, magnet.body);
+                updateCheckpoint(world, cavesCheckpoint, balls, attachedJoints, fishingLine, magnet);
                 magnet.pos = magnet.body->GetPosition();
                 magnet.vel = magnet.body->GetLinearVelocity();
                 accumulator -= kStepDt;
