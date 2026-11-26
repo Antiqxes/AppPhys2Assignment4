@@ -746,20 +746,36 @@ namespace {
             world.DestroyBody(ball);
 
             cp.depositedCount++;
-        }
+        } // <-- End of toDeposit loop!
 
-        // 3. Unlock next zone & re-anchor the fishing line at 5 trash
+        // 3. Pull magnet gently toward docking center & unlock once docked
         if (cp.depositedCount >= kCheckpointRequiredTrash) {
-            float distToCenter = (magnetBody->GetPosition() - cp.pos).Length();
-            constexpr float kCheckpointCenterRadius = 0.5f; // How close to the center the magnet must be
+            b2Vec2 magPos = magnetBody->GetPosition();
+            b2Vec2 toCenter = cp.pos - magPos;
+            float distToCenter = toCenter.Length();
+
+            // Check if the magnet is inside the checkpoint sensor bounds
+            bool insideSensor = (std::abs(toCenter.x) <= kCheckpointHalfWidth &&
+                std::abs(toCenter.y) <= kCheckpointHalfHeight);
 
             if (distToCenter <= kCheckpointCenterRadius) {
+                // Docked! Unlock and re-anchor fishing line
                 cp.unlocked = true;
                 destroyFishingLine(world, fishingLine);
                 fishingLine = createFishingLine(world, cp.anchorPos, magnetBody);
             }
+            else if (insideSensor && distToCenter > 0.001f) {
+                // Gently pull magnet toward the docking ring
+                toCenter.Normalize();
+                constexpr float kDockPullSpeed = 2.0f; // Slow tractor-beam speed (m/s)
+                b2Vec2 currentVel = magnetBody->GetLinearVelocity();
+                // Blend current velocity slightly toward the center so it feels smooth and non-jerky
+                b2Vec2 targetVel = kDockPullSpeed * toCenter;
+                magnetBody->SetLinearVelocity(0.9f * currentVel + 0.1f * targetVel);
+            }
         }
     }
+
 
     void drawCheckpoint(const Checkpoint& cp) {
         bool readyToUnlock = (!cp.unlocked && cp.depositedCount >= kCheckpointRequiredTrash);
