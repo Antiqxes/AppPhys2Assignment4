@@ -749,9 +749,14 @@ namespace {
 
         // 3. Unlock next zone & re-anchor the fishing line at 5 trash
         if (cp.depositedCount >= kCheckpointRequiredTrash) {
-            cp.unlocked = true;
-            destroyFishingLine(world, fishingLine);
-            fishingLine = createFishingLine(world, cp.anchorPos, magnetBody);
+            float distToCenter = (magnetBody->GetPosition() - cp.pos).Length();
+            constexpr float kCheckpointCenterRadius = 0.5f; // How close to the center the magnet must be
+
+            if (distToCenter <= kCheckpointCenterRadius) {
+                cp.unlocked = true;
+                destroyFishingLine(world, fishingLine);
+                fishingLine = createFishingLine(world, cp.anchorPos, magnetBody);
+            }
         }
     }
 
@@ -832,7 +837,7 @@ int main() {
         FishingLine fishingLine = createFishingLine(world, rodAnchorPos, magnet.body);
 
 
-        b2Vec2 checkpointPos(kRodAnchorX + kMaxLineLength - 5.0f, kSandRestY + 2.0f);
+        b2Vec2 checkpointPos(kRodAnchorX + kMaxLineLength - 20.0f, kSandRestY + 2.0f);
         b2Vec2 nextAnchorPos(checkpointPos.x, checkpointPos.y + 1.5f);
         Checkpoint cavesCheckpoint = createCheckpoint(world, checkpointPos, nextAnchorPos);
 
