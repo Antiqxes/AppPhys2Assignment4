@@ -85,6 +85,7 @@ namespace {
     constexpr int kCheckpointRequiredTrash = 5;
     constexpr float kCheckpointHalfWidth = 1.2f;
     constexpr float kCheckpointHalfHeight = 1.2f;
+    constexpr float kCheckpointCenterRadius = 0.5f;
 
     struct Magnet {
         b2Body* body = nullptr;
@@ -761,9 +762,11 @@ namespace {
     }
 
     void drawCheckpoint(const Checkpoint& cp) {
-        float r = cp.unlocked ? 0.2f : 0.95f;
-        float g = cp.unlocked ? 0.9f : 0.75f;
-        float b = cp.unlocked ? 0.4f : 0.2f;
+        bool readyToUnlock = (!cp.unlocked && cp.depositedCount >= kCheckpointRequiredTrash);
+
+        float r = cp.unlocked ? 0.2f : (readyToUnlock ? 0.2f : 0.95f);
+        float g = cp.unlocked ? 0.9f : (readyToUnlock ? 0.8f : 0.75f);
+        float b = cp.unlocked ? 0.4f : (readyToUnlock ? 1.0f : 0.2f);
 
         b2Vec2 tl(cp.pos.x - kCheckpointHalfWidth, cp.pos.y + kCheckpointHalfHeight);
         b2Vec2 tr(cp.pos.x + kCheckpointHalfWidth, cp.pos.y + kCheckpointHalfHeight);
@@ -775,6 +778,12 @@ namespace {
         drawLine(tr, br, r, g, b);
         drawLine(br, bl, r, g, b);
         drawLine(bl, tl, r, g, b);
+
+        // Draw center docking ring when 5 trash are submitted
+        if (readyToUnlock) {
+            drawCircle(cp.pos, kCheckpointCenterRadius, 0.2f, 0.9f, 1.0f);
+            drawCircle(cp.pos, 0.1f, 0.2f, 0.9f, 1.0f); // Optional bullseye dot in center
+        }
 
         // Draw 5 progress pips above the checkpoint
         float pipSpacing = 0.45f;
@@ -791,6 +800,7 @@ namespace {
             }
         }
     }
+
 
 
 }  // namespace
