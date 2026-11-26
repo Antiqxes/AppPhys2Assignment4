@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 #include<deque>
+#include<random>
 
 #define NOMINMAX
 #include <windows.h>
@@ -85,6 +86,7 @@ namespace {
     constexpr float kSandSpringHz = 2.5f;         // Neighbor stiffness (lower = softer, deeper dents)
     constexpr float kSandDampingRatio = 0.9f;     // Prevents trampoline bouncing
     constexpr float kSandRestoreStiffness = 12.0f; // Higher = levels out faster, Lower = lingers longer
+    constexpr float kSandParticleMinImpulse = 0.8f; // Prevents resting balls from emitting dust
 
     constexpr int kCheckpointRequiredTrash = 5;
     constexpr float kCheckpointHalfWidth = 1.2f;
@@ -128,6 +130,20 @@ namespace {
         FishingLine nextLine; // Pre-spawned frozen line waiting at this checkpoint
     };
 
+    struct Particle {
+        b2Vec2 pos{ 0.0f, 0.0f };
+        b2Vec2 vel{ 0.0f, 0.0f };
+        float life = 0.0f;
+        float maxLife = 1.0f;
+        float sizePx = 4.0f;
+    };
+
+    float randomRange(float minVal, float maxVal) {
+        static std::mt19937 rng(42);
+        std::uniform_real_distribution<float> dist(minVal, maxVal);
+        return dist(rng);
+    }
+
     constexpr float kWorldWidth = kWindowWidth / kPixelsPerMeter;
 
     float metersToPixelsX(float xMeters) {
@@ -144,6 +160,93 @@ namespace {
 
     float pixelsToMetersY(float yPixels) {
         return (kWindowHeight - yPixels) / kPixelsPerMeter;
+    }
+
+    class SandContactListener : public b2ContactListener {
+    public:
+        explicit SandContactListener(std::vector<Particle>& particlesRef)
+            : particles(particlesRef) {
+        }
+
+        void PostSolve(b2Contact* contact, const b2ContactImpulse* impulse) override {
+            b2Fixture* fixA = contact->GetFixtureA();
+            b2Fixture* fixB = contact->GetFixtureB();
+
+            uint16 catA = fixA->GetFilterData().categoryBits;
+            uint16 catB = fixB->GetFilterData().categoryBits;
+
+            // Only trigger when one of the fixtures is a sand surface node
+            if (catA != kCategorySand && catB != kCategorySand) {
+                return;
+            }
+
+            // Read collision strength
+            float normalImpulse = (impulse->count > 0) ? impulse->normalImpulses[0] : 0.0f;
+            if (normalImpulse < kSandParticleMinImpulse) {
+                return;
+            }
+
+            // Get exact world contact point and surface normal
+            b2WorldManifold worldManifold;
+            contact->GetWorldManifold(&worldManifold);
+            b2Vec2 hitPoint = worldManifold.points[0];
+
+            // Scale particle count and burst speed with impact force (clamped to avoid huge bursts)
+            float strength = std::min(normalImpulse, 12.0f);
+            int spawnCount = std::clamp(static_cast<int>(strength * 1.5f), 4, 18);
+
+            for (int i = 0; i < spawnCount; ++i) {
+                // Fan particles upward into the water (30° to 150°)
+                float angle = randomRange(kPi * 0.15f, kPi * 0.85f);
+                float speed = randomRange(0.8f, 1.5f + strength * 0.35f);
+
+                Particle p;
+                p.pos = hitPoint + b2Vec2(randomRange(-0.15f, 0.15f), 0.05f);
+                p.vel.Set(speed * std::cos(angle), speed * std::sin(angle));
+                p.maxLife = randomRange(0.6f, 1.4f);
+                p.life = p.maxLife;
+                p.sizePx = randomRange(3.0f, 6.5f);
+
+                particles.push_back(p);
+            }
+        }
+
+    private:
+        std::vector<Particle>& particles;
+    };
+
+    void updateParticles(std::vector<Particle>& particles, float dt) {
+        for (size_t i = 0; i < particles.size(); ) {
+            Particle& p = particles[i];
+            p.life -= dt;
+
+            if (p.life <= 0.0f) {
+                // Swap-and-pop removal for O(1) cleanup
+                p.life = 0.0f;
+                particles[i] = particles.back();
+                particles.pop_back();
+                continue;
+            }
+
+            // Underwater drag + gentle downward settling
+            p.vel *= std::pow(0.08f, dt); // Smooth water resistance
+            p.vel.y -= 0.45f * dt;        // Slow silt settling
+            p.pos += dt * p.vel;
+
+            ++i;
+        }
+    }
+
+    void drawParticles(const std::vector<Particle>& particles) {
+        for (const Particle& p : particles) {
+            float lifeRatio = std::clamp(p.life / p.maxLife, 0.0f, 1.0f);
+            // Shrink slightly as the silt disperses
+            float currentSize = p.sizePx * (0.4f + 0.6f * lifeRatio);
+
+            // Warm sandy silt color
+            gfx::drawBox(metersToPixelsX(p.pos.x), metersToPixelsY(p.pos.y),
+                currentSize, currentSize, 0.0f, 0.86f, 0.76f, 0.50f);
+        }
     }
 
     void drawBoxBody(const b2Body* body, float halfWidth, float halfHeight, float r, float g,
@@ -898,6 +1001,10 @@ int main() {
 
         b2World world(b2Vec2(0.0f, -kGravity));
 
+        std::vector<Particle> particles;
+        SandContactListener contactListener(particles);
+        world.SetContactListener(&contactListener);
+
         // Place the ground at the horizontal center of the window using your helper
         float groundCenterX = pixelsToMetersX(kWindowWidth * 0.5f);
         float groundHalfWidth = pixelsToMetersX(kWindowWidth * 0.5f); // Full window width
@@ -953,6 +1060,7 @@ int main() {
                 applyMagnetField(world, magnet, attachedJoints, input);
                 updateSandBed(sandBed);
                 world.Step(kStepDt, kVelocityIterations, kPositionIterations);
+                updateParticles(particles, kStepDt);
                 updateCheckpoint(world, cavesCheckpoint, balls, attachedJoints, fishingLines, magnet);
                 magnet.pos = magnet.body->GetPosition();
                 magnet.vel = magnet.body->GetLinearVelocity();
@@ -962,6 +1070,7 @@ int main() {
             glClear(GL_COLOR_BUFFER_BIT);
 
             drawSandBed(sandBed);
+            drawParticles(particles);
 
             for (const b2Body* ball : balls) {
                 auto* data = reinterpret_cast<BodyData*>(ball->GetUserData().pointer);
