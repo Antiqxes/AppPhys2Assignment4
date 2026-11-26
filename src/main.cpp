@@ -515,7 +515,7 @@ namespace {
         segFixture.density = 0.05f;
         segFixture.friction = 0.1f;
         segFixture.filter.categoryBits = kCategoryLine;
-        segFixture.filter.maskBits = kCategoryGround;
+        segFixture.filter.maskBits = kCategoryGround | kCategorySand;
 
         b2Body* prevBody = line.anchor;
         b2Vec2 prevAnchorLocal(0.0f, 0.0f);
