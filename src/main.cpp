@@ -574,7 +574,7 @@ namespace {
 
         b2FixtureDef segFixture;
         segFixture.shape = &segShape;
-        segFixture.density = 0.05f;
+        segFixture.density = 0.01f;
         segFixture.friction = 0.1f;
         segFixture.filter.categoryBits = kCategoryLine;
         segFixture.filter.maskBits = kCategoryGround | kCategorySand;
@@ -598,7 +598,7 @@ namespace {
             b2Vec2 segCenter = prevJointWorld + 0.5f * segVec;
             float segAngle = std::atan2(segVec.y, segVec.x) + (kPi * 0.5f);
 
-            b2BodyDef segDef = makeUnderwaterBodyDef(segCenter, 0.2f);
+            b2BodyDef segDef = makeUnderwaterBodyDef(segCenter, 0.05f);
             segDef.angle = segAngle;
             segDef.linearDamping = 1.0f;
 
