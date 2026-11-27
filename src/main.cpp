@@ -73,7 +73,7 @@ namespace {
     constexpr float kRodAnchorX = 150.0f / kPixelsPerMeter; // 4.6875f meters from left edge
     constexpr float kRodAnchorY = kWindowHeight / kPixelsPerMeter; // 28.125f meters (top edge)
     constexpr float kLineThickness = 2.0f;
-    constexpr int kLineSegments = 42;
+    constexpr int kLineSegments = 54;
     constexpr float kLineSegmentHalfLen = 0.35f;
     constexpr float kLineSegmentHalfThick = 0.04f;
     constexpr float kMaxLineLength = kLineSegments * (kLineSegmentHalfLen * 2.0f);
@@ -1143,6 +1143,50 @@ namespace {
         drawCircle(indicatorWorld, 0.25f, 1.0f, 0.85f, 0.3f); // Gold buoy indicator at screen edge
     }
 
+    void buildShallowsLevel(b2World& world,
+        std::vector<RockBox>& rocks,
+        std::vector<SandBed>& sandBeds,
+        std::deque<BodyData>& bodyDataList,
+        std::vector<b2Body*>& balls,
+        Checkpoint& outCavesCheckpoint) {
+        auto spawnTrash = [&](float x, float y, bool isMagnetic) {
+            bodyDataList.push_back(BodyData{ .isMagnetic = isMagnetic });
+            balls.push_back(createBall(world, b2Vec2(x, y), &bodyDataList.back()));
+            };
+
+        // 1. Split Sand Bed around the Cave Entrance Chute [27.0m .. 34.5m]
+        sandBeds.push_back(createSandBed(world, 0.0f, kCaveEntranceStartX, kSandRestY, kSandFloorY));
+        sandBeds.push_back(createSandBed(world, kCaveEntranceEndX, kWorldWidth, kSandRestY, kSandFloorY));
+
+        // 2. Shallows Rock Formations
+        // Mid-water coral/rock island (teaches line snagging over/under + upward cone pull)
+        rocks.push_back(createRockBox(world, 15.5f, 13.0f, 2.2f, 0.7f));
+
+        // Low ridge on sand bed (creates a sandy pocket for Trash #4)
+        rocks.push_back(createRockBox(world, 18.0f, 3.8f, 0.45f, 0.8f));
+
+        // Guard lip on the left edge of the cave chute so trash doesn't roll down accidentally
+        rocks.push_back(createRockBox(world, kCaveEntranceStartX - 0.35f, 3.6f, 0.35f, 0.6f));
+
+        // High right wall ledge above the right sand shelf (holds Trash #5)
+        rocks.push_back(createRockBox(world, 35.8f, 11.5f, 1.7f, 0.55f));
+
+        // 3. Place the 5 Magnetic Trash Pieces (Red)
+        spawnTrash(7.5f, 4.0f, true);   // #1: Easy pickup right below start plunge
+        spawnTrash(11.5f, 4.0f, true);  // #2: Open sand pickup
+        spawnTrash(15.5f, 14.2f, true); // #3: Resting atop the mid-water rock island
+        spawnTrash(19.5f, 4.0f, true);  // #4: Tucked behind the low sand ridge
+        spawnTrash(35.5f, 12.5f, true); // #5: High right ledge near max tether reach
+
+        // 4. Non-magnetic decoy stones (Gray)
+        spawnTrash(9.5f, 4.0f, false);
+        spawnTrash(22.0f, 4.0f, false);
+
+        // 5. Checkpoint floating above the Cave Entrance Chute
+        float entranceCenterX = (kCaveEntranceStartX + kCaveEntranceEndX) * 0.5f; // 30.75m
+        outCavesCheckpoint = createCheckpoint(world, b2Vec2(entranceCenterX, 6.2f));
+    }
+
 
 }  // namespace
 
@@ -1163,25 +1207,14 @@ int main() {
 
         createWorldShaftWalls(world);
 
+        std::vector<RockBox> rocks;
         std::vector<SandBed> sandBeds;
-        sandBeds.push_back(createSandBed(world, 0.0f, kCaveEntranceStartX, kSandRestY, kSandFloorY));
-        sandBeds.push_back(createSandBed(world, kCaveEntranceEndX, kWorldWidth, kSandRestY, kSandFloorY));
-
         std::deque<BodyData> bodyDataList;
         std::vector<b2Body*> balls;
         std::vector<b2Joint*> attachedJoints;
+        Checkpoint cavesCheckpoint;
 
-        // Helper lambda to spawn a ball with clean memory ownership
-        auto spawnBall = [&](b2Vec2 pos, bool isMagnetic) {
-            bodyDataList.push_back(BodyData{ .isMagnetic = isMagnetic });
-            balls.push_back(createBall(world, pos, &bodyDataList.back()));
-            };
-
-        // Spawn one magnetic ball (red) and one non-magnetic ball (gray) to test
-        for (int i = 0; i < 5; ++i) {
-            spawnBall(b2Vec2(kRodAnchorX + 2.0f + i * 1.2f, 12.0f), true);
-        }
-        spawnBall(b2Vec2(kWorldWidth * 0.55f, 15.0f), false);
+        buildShallowsLevel(world, rocks, sandBeds, bodyDataList, balls, cavesCheckpoint);
 
         // Spawn right at the rod anchor
         b2Vec2 rodAnchorPos(kRodAnchorX, kRodAnchorY);
@@ -1189,8 +1222,7 @@ int main() {
 
         gCamera.pos.Set(kCameraStartX, kCameraStartY);
 
-
-		//plunge the magnet downward at a fixed speed to start the game
+        // Plunge the magnet downward at a fixed speed to start the game
         b2Vec2 plungeVelocity(0.0f, -20.0f);
         magnet.vel = plungeVelocity;
         magnet.body->SetLinearVelocity(plungeVelocity);
@@ -1198,9 +1230,6 @@ int main() {
         std::vector<FishingLine> fishingLines;
         fishingLines.push_back(createFishingLine(world, rodAnchorPos, magnet.body));
 
-        float entranceCenterX = (kCaveEntranceStartX + kCaveEntranceEndX) * 0.5f; // 30.75m
-        b2Vec2 checkpointPos(entranceCenterX, kSandRestY + 2.5f);
-        Checkpoint cavesCheckpoint = createCheckpoint(world, checkpointPos);
 
         glClearColor(0.2f, 0.3f, 0.3f, 1.0f);
 
@@ -1233,6 +1262,10 @@ int main() {
 
             glClear(GL_COLOR_BUFFER_BIT);
 
+            drawRocks(rocks);
+            for (const SandBed& bed : sandBeds) {
+                drawSandBed(bed);
+            }
             for (const SandBed& bed : sandBeds) {
                 drawSandBed(bed);
             }
