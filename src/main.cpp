@@ -100,9 +100,10 @@ namespace {
     constexpr float kCameraStartY = 0.0f;
     constexpr float kCameraMinY = -kViewHeight * 2.0f;
 
-    // Cave entrance gap in the Shallows floor (right side of screen, e.g., x = 27.0m to 34.5m)
-    constexpr float kCaveEntranceStartX = 27.0f;
-    constexpr float kCaveEntranceEndX = 34.5f;
+    constexpr float kCaveEntranceCenterX = 30.75f;
+    constexpr float kCaveEntranceStartX = kCaveEntranceCenterX - kCheckpointHalfWidth; // 29.55f
+    constexpr float kCaveEntranceEndX = kCaveEntranceCenterX + kCheckpointHalfWidth;   // 31.95f
+
 
     // Deepest floor at the bottom of the camera scroll (-56.25m)
     constexpr float kDeepestFloorY = kCameraMinY;
@@ -1182,9 +1183,9 @@ namespace {
         spawnTrash(9.5f, 4.0f, false);
         spawnTrash(22.0f, 4.0f, false);
 
-        // 5. Checkpoint floating above the Cave Entrance Chute
+        // 5. Checkpoint centered horizontally and vertically inside the cave opening
         float entranceCenterX = (kCaveEntranceStartX + kCaveEntranceEndX) * 0.5f; // 30.75m
-        outCavesCheckpoint = createCheckpoint(world, b2Vec2(entranceCenterX, 6.2f));
+        outCavesCheckpoint = createCheckpoint(world, b2Vec2(entranceCenterX, kSandRestY));
     }
 
 
