@@ -36,8 +36,8 @@ namespace {
 
     constexpr float kStepDt = 1.0f / 60.0f;
     constexpr float kMaxFrameTime = 0.05f;
-    constexpr int kVelocityIterations = 8;
-    constexpr int kPositionIterations = 3;
+    constexpr int kVelocityIterations = 24;
+    constexpr int kPositionIterations = 12;
 
     constexpr float kGroundX = 18.75f;
     constexpr float kGroundY = 1.0f;
@@ -65,6 +65,7 @@ namespace {
     constexpr float kMagnetPullStrength = 35.0f; // Base pull force in Newtons
     constexpr float kMagnetSnapDist = 0.65f;     // Distance at which ball locks onto magnet
     constexpr float kMagnetPuntImpulse = 14.0f; // Launch strength when punting/repelling
+    constexpr float kRepelPulseDuration = 0.25f; // How long the outward shockwave lasts (seconds)
 
     constexpr float kMagnetConeHalfAngleDeg = 15.0f;
     constexpr float kMagnetConeHalfAngleRad = kMagnetConeHalfAngleDeg * (kPi / 180.0f);
@@ -120,8 +121,9 @@ namespace {
         b2Vec2 vel{ 0.0f, 0.0f };
         b2Vec2 acc{ 0.0f, 0.0f };
         b2Vec2 aimDir{ 1.0f, 0.0f };
-        float dockPauseTimer = 0.0f; // Seconds remaining in docking freeze
+        float dockPauseTimer = 0.0f;
         bool wasDockPaused = false;
+        float repelPulseTimer = 0.0f; // Counts down from kRepelPulseDuration when repelling
     };
 
     struct BodyData {
@@ -494,6 +496,10 @@ namespace {
             magnet.aimDir = toMouse;
         }
 
+        if (magnet.repelPulseTimer > 0.0f) {
+            magnet.repelPulseTimer = std::max(0.0f, magnet.repelPulseTimer - dt);
+        }
+
         // Rotate magnet body toward aimDir so welded objects orbit with it
         float targetAngle = std::atan2(magnet.aimDir.y, magnet.aimDir.x);
         float angleDiff = targetAngle - magnet.body->GetAngle();
@@ -525,6 +531,8 @@ namespace {
 
 
         // 2. Velocity Verlet Step 1: Half-step velocity & full-step position
+        magnet.vel = magnet.body->GetLinearVelocity();
+
         b2Vec2 halfVel = magnet.vel + 0.5f * dt * magnet.acc;
         magnet.pos += dt * halfVel;
 
@@ -583,42 +591,61 @@ namespace {
     void drawMagnetCone(const Magnet& magnet, bool active) {
         b2Vec2 origin = magnet.body->GetPosition();
         float baseAngle = std::atan2(magnet.aimDir.y, magnet.aimDir.x);
+        float leftAngle = baseAngle + kMagnetConeHalfAngleRad;
+        float rightAngle = baseAngle - kMagnetConeHalfAngleRad;
+        constexpr int kArcSegments = 10;
 
+        // 1. Outward Repel Shockwave (Right Click / E)
+        if (magnet.repelPulseTimer > 0.0f) {
+            // progress goes from 0.0 (just fired) -> 1.0 (reached outer edge)
+            float progress = 1.0f - (magnet.repelPulseTimer / kRepelPulseDuration);
+            float shockRadius = kMagnetRadius + progress * (kMagnetPullRadius - kMagnetRadius);
+
+            // Bright cyan-white shockwave color
+            float r = 0.55f;
+            float g = 0.92f;
+            float b = 1.00f;
+
+            for (int i = 0; i < kArcSegments; ++i) {
+                float t1 = static_cast<float>(i) / static_cast<float>(kArcSegments);
+                float t2 = static_cast<float>(i + 1) / static_cast<float>(kArcSegments);
+                float a1 = rightAngle + t1 * (leftAngle - rightAngle);
+                float a2 = rightAngle + t2 * (leftAngle - rightAngle);
+
+                b2Vec2 p1(origin.x + shockRadius * std::cos(a1),
+                    origin.y + shockRadius * std::sin(a1));
+                b2Vec2 p2(origin.x + shockRadius * std::cos(a2),
+                    origin.y + shockRadius * std::sin(a2));
+                drawLine(p1, p2, r, g, b);
+            }
+        }
+
+        // 2. Idle aim indicator when not pulling
         if (!active) {
-            // Subtle aim indicator when not pulling
-            drawLine(origin, origin + 1.0f * magnet.aimDir, 0.35f, 0.65f, 0.90f);
+            if (magnet.repelPulseTimer <= 0.0f) {
+                drawLine(origin, origin + 1.0f * magnet.aimDir, 0.35f, 0.65f, 0.90f);
+            }
             return;
         }
 
-        float leftAngle = baseAngle + kMagnetConeHalfAngleRad;
-        float rightAngle = baseAngle - kMagnetConeHalfAngleRad;
-
+        // 3. Faint outer cone guide rails while pulling
         b2Vec2 leftEnd(origin.x + kMagnetPullRadius * std::cos(leftAngle),
             origin.y + kMagnetPullRadius * std::sin(leftAngle));
         b2Vec2 rightEnd(origin.x + kMagnetPullRadius * std::cos(rightAngle),
             origin.y + kMagnetPullRadius * std::sin(rightAngle));
-
-        // 1. Faint outer cone guide rails so aim bounds remain crisp
         drawLine(origin, leftEnd, 0.15f, 0.40f, 0.65f);
         drawLine(origin, rightEnd, 0.15f, 0.40f, 0.65f);
 
-        // 2. Pulsing blue wavefront arcs moving inward from kMagnetPullRadius -> kMagnetRadius
+        // 4. Inward pulsing blue pull waves
         constexpr int kWaveCount = 4;
-        constexpr int kArcSegments = 10;
-        constexpr float kPulseSpeed = 1.6f; // Cycles per second (higher = faster inward pulse)
-
+        constexpr float kPulseSpeed = 1.6f;
         float time = static_cast<float>(glfwGetTime()) * kPulseSpeed;
 
         for (int w = 0; w < kWaveCount; ++w) {
-            // Stagger each wave evenly across [0.0 .. 1.0]
             float phase = std::fmod(time + static_cast<float>(w) / static_cast<float>(kWaveCount), 1.0f);
-
-            // phase = 0.0 -> outer edge (kMagnetPullRadius)
-            // phase = 1.0 -> magnet surface (kMagnetRadius)
             float waveRadius = kMagnetPullRadius - phase * (kMagnetPullRadius - kMagnetRadius);
 
-            // Fade smoothly in at the outer edge and brighten as it pulls inward
-            float intensity = std::sin(phase * kPi); // 0 at start, peaks in middle, 0 right at magnet
+            float intensity = std::sin(phase * kPi);
             float r = 0.15f + 0.25f * intensity;
             float g = 0.50f + 0.40f * intensity;
             float b = 0.85f + 0.15f * intensity;
@@ -637,6 +664,7 @@ namespace {
             }
         }
     }
+
 
 
 
@@ -672,6 +700,7 @@ namespace {
 
         // 1. PUNT / REPEL (Right Click or E)
         if (input.repelTriggered) {
+            magnet.repelPulseTimer = kRepelPulseDuration;
             if (!attachedJoints.empty()) {
                 for (b2Joint* joint : attachedJoints) {
                     b2Body* heldBody = joint->GetBodyB();
@@ -752,13 +781,6 @@ namespace {
         tipRevDef.collideConnected = false;
         line.tipJoint = static_cast<b2RevoluteJoint*>(world.CreateJoint(&tipRevDef));
 
-        b2DistanceJointDef distDef;
-        distDef.Initialize(line.anchor, targetBody, anchorPos, targetBody->GetPosition());
-        distDef.minLength = 0.0f;
-        distDef.maxLength = kMaxLineLength;
-        distDef.stiffness = 0.0f;
-        line.tensionJoint = static_cast<b2DistanceJoint*>(world.CreateJoint(&distDef));
-
         line.attachedBody = targetBody;
     }
 
@@ -796,8 +818,8 @@ namespace {
 
         b2FixtureDef segFixture;
         segFixture.shape = &segShape;
-        segFixture.density = 0.01f;
-        segFixture.friction = 0.1f;
+        segFixture.density = 0.5f;   // Heavy enough to resist magnet tension without stretching
+        segFixture.friction = 0.3f;  // Slight grip on rock corners
         segFixture.filter.categoryBits = kCategoryLine;
         segFixture.filter.maskBits = kCategoryGround | kCategorySand;
 
@@ -821,8 +843,9 @@ namespace {
             float segAngle = std::atan2(segVec.y, segVec.x) + (kPi * 0.5f);
 
             b2BodyDef segDef = makeUnderwaterBodyDef(segCenter, 0.05f);
+            segDef.bullet = true;        // Prevents segments from tunneling through rock corners
             segDef.angle = segAngle;
-            segDef.linearDamping = 1.0f;
+            segDef.linearDamping = 2.0f;
 
             b2Body* segment = world.CreateBody(&segDef);
             segment->CreateFixture(&segFixture);
