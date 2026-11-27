@@ -100,6 +100,13 @@ namespace {
     constexpr float kCameraStartY = 0.0f;
     constexpr float kCameraMinY = -kViewHeight * 2.0f;
 
+    // Cave entrance gap in the Shallows floor (right side of screen, e.g., x = 27.0m to 34.5m)
+    constexpr float kCaveEntranceStartX = 27.0f;
+    constexpr float kCaveEntranceEndX = 34.5f;
+
+    // Deepest floor at the bottom of the camera scroll (-56.25m)
+    constexpr float kDeepestFloorY = kCameraMinY;
+
     struct Camera {
         b2Vec2 pos{ 0.0f, 0.0f }; // Bottom-left world coordinate of the camera viewport
     };
@@ -131,8 +138,12 @@ namespace {
 
 
     struct SandBed {
-        b2Body* container = nullptr; // Static bottom, left, and right walls
+        b2Body* container = nullptr; // Static bottom support under this sand shelf
         std::vector<b2Body*> nodes;  // Dynamic top surface nodes
+        float startX = 0.0f;
+        float endX = 0.0f;
+        float restY = kSandRestY;
+        float floorY = kSandFloorY;
     };
 
     struct Checkpoint {
@@ -329,13 +340,14 @@ namespace {
     void drawSandBed(const SandBed& bed) {
         if (bed.nodes.size() < 2) return;
 
-        float bottomPxY = metersToPixelsY(kSandFloorY);
-        float colWidthPx = (kWorldWidth / static_cast<float>(kSandNodeCount - 1)) * kPixelsPerMeter + 1.0f;
+        float bottomPxY = metersToPixelsY(bed.floorY - 0.5f); // Bottom of rock shelf
+        float shelfWidth = bed.endX - bed.startX;
+        float colWidthPx = (shelfWidth / static_cast<float>(bed.nodes.size() - 1)) * kPixelsPerMeter + 1.0f;
 
-        // 1. Fill sand columns from the TOP edge of each node circle down to the static bottom
+        // 1. Fill sand columns down to the rock shelf
         for (const b2Body* node : bed.nodes) {
             b2Vec2 pos = node->GetPosition();
-            float surfaceY = pos.y + kSandNodeRadius; // Match physical top of circle
+            float surfaceY = pos.y + kSandNodeRadius;
             float topPxY = metersToPixelsY(surfaceY);
             float heightPx = std::max(0.0f, bottomPxY - topPxY);
             float centerPxY = topPxY + heightPx * 0.5f;
@@ -344,7 +356,13 @@ namespace {
                 0.0f, 0.76f, 0.65f, 0.42f);
         }
 
-        // 2. Draw the surface crust line along the actual physical contact height
+        // 2. Draw solid dark rock base underneath the sand shelf so the chute edges look solid
+        float rockCenterX = (bed.startX + bed.endX) * 0.5f;
+        drawBoxBody(bed.container, shelfWidth * 0.5f, 0.5f, 0.28f, 0.30f, 0.35f);
+        gfx::drawBox(metersToPixelsX(rockCenterX), metersToPixelsY(bed.floorY),
+            shelfWidth * kPixelsPerMeter, 1.0f * kPixelsPerMeter, 0.0f, 0.28f, 0.30f, 0.35f);
+
+        // 3. Draw top sand crust line
         for (size_t i = 0; i < bed.nodes.size() - 1; ++i) {
             b2Vec2 p1 = bed.nodes[i]->GetPosition();
             b2Vec2 p2 = bed.nodes[i + 1]->GetPosition();
@@ -746,10 +764,46 @@ namespace {
         return line;
     }
 
-    SandBed createSandBed(b2World& world) {
-        SandBed bed;
+    void createWorldShaftWalls(b2World& world) {
+        b2BodyDef wallBodyDef;
+        wallBodyDef.position.Set(0.0f, 0.0f);
+        b2Body* walls = world.CreateBody(&wallBodyDef);
 
-        // 1. Create static U-shaped container (bottom floor + left/right walls)
+        b2PolygonShape boxShape;
+        b2FixtureDef wallFix;
+        wallFix.shape = &boxShape;
+        wallFix.friction = 0.8f;
+        wallFix.filter.categoryBits = kCategoryGround;
+
+        float topY = kViewHeight;
+        float bottomY = kDeepestFloorY;
+        float midY = (topY + bottomY) * 0.5f;
+        float halfHeight = (topY - bottomY) * 0.5f;
+
+        // Left shaft wall (from surface all the way to the Depths)
+        boxShape.SetAsBox(0.5f, halfHeight, b2Vec2(-0.5f, midY), 0.0f);
+        walls->CreateFixture(&wallFix);
+
+        // Right shaft wall
+        boxShape.SetAsBox(0.5f, halfHeight, b2Vec2(kWorldWidth + 0.5f, midY), 0.0f);
+        walls->CreateFixture(&wallFix);
+
+        // Bottom-most floor at the very bottom of the Depths
+        boxShape.SetAsBox(kWorldWidth * 0.5f, 0.5f, b2Vec2(kWorldWidth * 0.5f, bottomY - 0.5f), 0.0f);
+        walls->CreateFixture(&wallFix);
+    }
+
+    SandBed createSandBed(b2World& world, float startX, float endX, float restY, float floorY) {
+        SandBed bed;
+        bed.startX = startX;
+        bed.endX = endX;
+        bed.restY = restY;
+        bed.floorY = floorY;
+
+        float width = endX - startX;
+        float centerX = (startX + endX) * 0.5f;
+
+        // 1. Static rock shelf underneath this sand bed (stops at startX and endX!)
         b2BodyDef containerDef;
         containerDef.position.Set(0.0f, 0.0f);
         bed.container = world.CreateBody(&containerDef);
@@ -760,20 +814,13 @@ namespace {
         wallFix.friction = 0.8f;
         wallFix.filter.categoryBits = kCategoryGround;
 
-        // Bottom floor across full width (37.5m)
-        boxShape.SetAsBox(kWorldWidth * 0.5f, 0.5f, b2Vec2(kWorldWidth * 0.5f, kSandFloorY), 0.0f);
+        boxShape.SetAsBox(width * 0.5f, 0.5f, b2Vec2(centerX, floorY), 0.0f);
         bed.container->CreateFixture(&wallFix);
 
-        // Left wall (keeps magnet, balls, and sand inside screen)
-        float wallHalfHeight = (kWindowHeight / kPixelsPerMeter) * 0.5f;
-        boxShape.SetAsBox(0.5f, wallHalfHeight, b2Vec2(-0.5f, wallHalfHeight), 0.0f);
-        bed.container->CreateFixture(&wallFix);
+        // 2. Spawn sand nodes (~1 every 0.5m across this shelf's width)
+        int nodeCount = std::max(2, static_cast<int>(std::round(width / 0.5f)) + 1);
+        float spacing = width / static_cast<float>(nodeCount - 1);
 
-        // Right wall
-        boxShape.SetAsBox(0.5f, wallHalfHeight, b2Vec2(kWorldWidth + 0.5f, wallHalfHeight), 0.0f);
-        bed.container->CreateFixture(&wallFix);
-
-        // 2. Spawn top surface sand nodes
         b2CircleShape nodeShape;
         nodeShape.m_radius = kSandNodeRadius;
 
@@ -781,15 +828,12 @@ namespace {
         nodeFix.shape = &nodeShape;
         nodeFix.density = 4.0f;
         nodeFix.friction = 0.9f;
-        nodeFix.restitution = 0.0f; // Sand absorbs impact with zero bounce
+        nodeFix.restitution = 0.0f;
         nodeFix.filter.categoryBits = kCategorySand;
 
-        float spacing = kWorldWidth / static_cast<float>(kSandNodeCount - 1);
-
-        for (int i = 0; i < kSandNodeCount; ++i) {
-            float x = i * spacing;
-            // Set gravityScale = 0.0f so the sand bed stays flat and never droops on its own
-            b2BodyDef nodeDef = makeUnderwaterBodyDef(b2Vec2(x, kSandRestY), 0.0f);
+        for (int i = 0; i < nodeCount; ++i) {
+            float x = startX + i * spacing;
+            b2BodyDef nodeDef = makeUnderwaterBodyDef(b2Vec2(x, restY), 0.0f);
             nodeDef.linearDamping = kSandLinearDamping;
             nodeDef.fixedRotation = true;
 
@@ -797,17 +841,16 @@ namespace {
             node->CreateFixture(&nodeFix);
             bed.nodes.push_back(node);
 
-            // Lock each node to vertical-only sliding with floor/ceiling limits
             b2PrismaticJointDef prismDef;
             prismDef.Initialize(bed.container, node, node->GetPosition(), b2Vec2(0.0f, 1.0f));
             prismDef.enableLimit = true;
-            prismDef.lowerTranslation = -(kSandRestY - (kSandFloorY + 0.5f + kSandNodeRadius));
+            prismDef.lowerTranslation = -(restY - (floorY + 0.5f + kSandNodeRadius));
             prismDef.upperTranslation = 1.5f;
             world.CreateJoint(&prismDef);
         }
 
-        // 3. Connect adjacent nodes with damped springs so impacts form smooth craters
-        for (int i = 0; i < kSandNodeCount - 1; ++i) {
+        // 3. Connect adjacent nodes with damped springs
+        for (int i = 0; i < nodeCount - 1; ++i) {
             b2DistanceJointDef springDef;
             springDef.Initialize(bed.nodes[i], bed.nodes[i + 1],
                 bed.nodes[i]->GetPosition(), bed.nodes[i + 1]->GetPosition());
@@ -818,7 +861,7 @@ namespace {
             world.CreateJoint(&springDef);
         }
 
-        // Pin leftmost and rightmost nodes to the static walls so the edges stay anchored
+        // Pin both shelf ends to the static shelf container
         auto pinEdgeNode = [&](b2Body* edgeNode) {
             b2DistanceJointDef edgeSpring;
             edgeSpring.Initialize(bed.container, edgeNode,
@@ -836,11 +879,9 @@ namespace {
 
     void updateSandBed(SandBed& bed) {
         for (b2Body* node : bed.nodes) {
-            float displacement = kSandRestY - node->GetPosition().y;
-            // Only apply force if the node is displaced from rest height
+            float displacement = bed.restY - node->GetPosition().y;
             if (std::abs(displacement) > 0.001f) {
-                float restoreForceY = displacement * kSandRestoreStiffness;
-                node->ApplyForceToCenter(b2Vec2(0.0f, restoreForceY), true);
+                node->ApplyForceToCenter(b2Vec2(0.0f, displacement * kSandRestoreStiffness), true);
             }
         }
     }
@@ -1060,12 +1101,11 @@ int main() {
         SandContactListener contactListener(particles);
         world.SetContactListener(&contactListener);
 
-        // Place the ground at the horizontal center of the window using your helper
-        float groundCenterX = pixelsToMetersX(kWindowWidth * 0.5f);
-        float groundHalfWidth = pixelsToMetersX(kWindowWidth * 0.5f); // Full window width
-        float groundY = pixelsToMetersY(kWindowHeight - 32.0f);       // 32px above the bottom edge
+        createWorldShaftWalls(world);
 
-        SandBed sandBed = createSandBed(world);
+        std::vector<SandBed> sandBeds;
+        sandBeds.push_back(createSandBed(world, 0.0f, kCaveEntranceStartX, kSandRestY, kSandFloorY));
+        sandBeds.push_back(createSandBed(world, kCaveEntranceEndX, kWorldWidth, kSandRestY, kSandFloorY));
 
         std::deque<BodyData> bodyDataList;
         std::vector<b2Body*> balls;
@@ -1098,7 +1138,8 @@ int main() {
         std::vector<FishingLine> fishingLines;
         fishingLines.push_back(createFishingLine(world, rodAnchorPos, magnet.body));
 
-        b2Vec2 checkpointPos(kRodAnchorX + kMaxLineLength - 20.0f, kSandRestY + 10.0f);
+        float entranceCenterX = (kCaveEntranceStartX + kCaveEntranceEndX) * 0.5f; // 30.75m
+        b2Vec2 checkpointPos(entranceCenterX, kSandRestY + 2.5f);
         Checkpoint cavesCheckpoint = createCheckpoint(world, checkpointPos);
 
         glClearColor(0.2f, 0.3f, 0.3f, 1.0f);
@@ -1117,7 +1158,9 @@ int main() {
             while (accumulator >= kStepDt) {
                 updateMagnetVerlet(magnet, input, kStepDt);
                 applyMagnetField(world, magnet, attachedJoints, input);
-                updateSandBed(sandBed);
+                for (SandBed& bed : sandBeds) {
+                    updateSandBed(bed);
+                }
                 world.Step(kStepDt, kVelocityIterations, kPositionIterations);
                 updateCamera(gCamera, magnet, fishingLines, kStepDt);
 
@@ -1130,7 +1173,9 @@ int main() {
 
             glClear(GL_COLOR_BUFFER_BIT);
 
-            drawSandBed(sandBed);
+            for (const SandBed& bed : sandBeds) {
+                drawSandBed(bed);
+            }
             drawParticles(particles);
 
             for (const b2Body* ball : balls) {
