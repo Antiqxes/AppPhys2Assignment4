@@ -73,7 +73,7 @@ namespace {
     constexpr float kRodAnchorX = 150.0f / kPixelsPerMeter; // 4.6875f meters from left edge
     constexpr float kRodAnchorY = kWindowHeight / kPixelsPerMeter; // 28.125f meters (top edge)
     constexpr float kLineThickness = 2.0f;
-    constexpr int kLineSegments = 60;
+    constexpr int kLineSegments = 42;
     constexpr float kLineSegmentHalfLen = 0.35f;
     constexpr float kLineSegmentHalfThick = 0.04f;
     constexpr float kMaxLineLength = kLineSegments * (kLineSegmentHalfLen * 2.0f);
@@ -144,6 +144,15 @@ namespace {
         float endX = 0.0f;
         float restY = kSandRestY;
         float floorY = kSandFloorY;
+    };
+
+    struct RockBox {
+        b2Body* body = nullptr;
+        float halfWidth = 0.0f;
+        float halfHeight = 0.0f;
+        float r = 0.28f;
+        float g = 0.30f;
+        float b = 0.35f;
     };
 
     struct Checkpoint {
@@ -298,6 +307,36 @@ namespace {
         body->CreateFixture(&fixtureDef);
 
         return body;
+    }
+
+    RockBox createRockBox(b2World& world, float centerX, float centerY,
+        float halfWidth, float halfHeight, float angleRad = 0.0f) {
+        RockBox rock;
+        rock.halfWidth = halfWidth;
+        rock.halfHeight = halfHeight;
+
+        b2BodyDef bodyDef;
+        bodyDef.type = b2_staticBody;
+        bodyDef.position.Set(centerX, centerY);
+        bodyDef.angle = angleRad;
+        rock.body = world.CreateBody(&bodyDef);
+
+        b2PolygonShape shape;
+        shape.SetAsBox(halfWidth, halfHeight);
+
+        b2FixtureDef fixtureDef;
+        fixtureDef.shape = &shape;
+        fixtureDef.friction = 0.7f;
+        fixtureDef.filter.categoryBits = kCategoryGround; // Blocks magnet raycasts & snags fishing line
+        rock.body->CreateFixture(&fixtureDef);
+
+        return rock;
+    }
+
+    void drawRocks(const std::vector<RockBox>& rocks) {
+        for (const RockBox& rock : rocks) {
+            drawBoxBody(rock.body, rock.halfWidth, rock.halfHeight, rock.r, rock.g, rock.b);
+        }
     }
 
     // A line is a thin box laid between two points.
