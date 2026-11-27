@@ -380,23 +380,31 @@ namespace {
     void drawSandBed(const SandBed& bed) {
         if (bed.nodes.size() < 2) return;
 
-        float bottomPxY = metersToPixelsY(bed.floorY - 0.5f); // Bottom of rock shelf
-        float shelfWidth = bed.endX - bed.startX;
-        float colWidthPx = (shelfWidth / static_cast<float>(bed.nodes.size() - 1)) * kPixelsPerMeter + 1.0f;
+        float bottomPxY = metersToPixelsY(bed.floorY - 0.5f);
+        float startPxX = metersToPixelsX(bed.startX);
+        float endPxX = metersToPixelsX(bed.endX);
+        float spacingPx = (endPxX - startPxX) / static_cast<float>(bed.nodes.size() - 1);
 
-        // 1. Fill sand columns down to the rock shelf
-        for (const b2Body* node : bed.nodes) {
-            b2Vec2 pos = node->GetPosition();
+        // 1. Fill sand columns clamped strictly within [startPxX, endPxX]
+        for (size_t i = 0; i < bed.nodes.size(); ++i) {
+            b2Vec2 pos = bed.nodes[i]->GetPosition();
             float surfaceY = pos.y + kSandNodeRadius;
             float topPxY = metersToPixelsY(surfaceY);
             float heightPx = std::max(0.0f, bottomPxY - topPxY);
             float centerPxY = topPxY + heightPx * 0.5f;
 
-            gfx::drawBox(metersToPixelsX(pos.x), centerPxY, colWidthPx, heightPx,
+            float nodePxX = metersToPixelsX(pos.x);
+            float colLeftPx = (i == 0) ? startPxX : std::max(startPxX, nodePxX - spacingPx * 0.5f);
+            float colRightPx = (i == bed.nodes.size() - 1) ? endPxX : std::min(endPxX, nodePxX + spacingPx * 0.5f);
+            float clampedWidthPx = std::max(0.0f, colRightPx - colLeftPx) + 0.5f;
+            float clampedCenterPxX = (colLeftPx + colRightPx) * 0.5f;
+
+            gfx::drawBox(clampedCenterPxX, centerPxY, clampedWidthPx, heightPx,
                 0.0f, 0.76f, 0.65f, 0.42f);
         }
 
         // 2. Draw solid dark rock core matching the exact static collider bounds
+        float shelfWidth = bed.endX - bed.startX;
         float coreBottomY = bed.floorY - 0.5f;
         float coreTopY = bed.restY - kSandNodeRadius * 0.5f;
         float coreCenterY = (coreBottomY + coreTopY) * 0.5f;
@@ -406,15 +414,18 @@ namespace {
         gfx::drawBox(metersToPixelsX(rockCenterX), metersToPixelsY(coreCenterY),
             shelfWidth * kPixelsPerMeter, coreHeight * kPixelsPerMeter, 0.0f, 0.28f, 0.30f, 0.35f);
 
-        // 3. Draw top sand crust line
+        // 3. Draw top sand crust line flush with the left and right edges
         for (size_t i = 0; i < bed.nodes.size() - 1; ++i) {
             b2Vec2 p1 = bed.nodes[i]->GetPosition();
             b2Vec2 p2 = bed.nodes[i + 1]->GetPosition();
+            if (i == 0) p1.x = bed.startX;
+            if (i + 1 == bed.nodes.size() - 1) p2.x = bed.endX;
             p1.y += kSandNodeRadius;
             p2.y += kSandNodeRadius;
             drawLine(p1, p2, 0.88f, 0.78f, 0.52f);
         }
     }
+
 
     b2BodyDef makeUnderwaterBodyDef(b2Vec2 position, float gravityScale = 1.0f) {
         b2BodyDef def;
@@ -878,9 +889,13 @@ namespace {
         boxShape.SetAsBox(width * 0.5f, coreHalfHeight, b2Vec2(centerX, coreCenterY), 0.0f);
         bed.container->CreateFixture(&wallFix);
 
-        // 2. Spawn sand nodes (~1 every 0.5m across this shelf's width)
-        int nodeCount = std::max(2, static_cast<int>(std::round(width / 0.5f)) + 1);
-        float spacing = width / static_cast<float>(nodeCount - 1);
+        // 2. Spawn sand nodes inset by kSandNodeRadius so circle edges stay flush with [startX, endX]
+        float insetStartX = startX + kSandNodeRadius;
+        float insetEndX = endX - kSandNodeRadius;
+        float insetWidth = std::max(0.1f, insetEndX - insetStartX);
+
+        int nodeCount = std::max(2, static_cast<int>(std::round(insetWidth / 0.5f)) + 1);
+        float spacing = insetWidth / static_cast<float>(nodeCount - 1);
 
         b2CircleShape nodeShape;
         nodeShape.m_radius = kSandNodeRadius;
@@ -893,7 +908,7 @@ namespace {
         nodeFix.filter.categoryBits = kCategorySand;
 
         for (int i = 0; i < nodeCount; ++i) {
-            float x = startX + i * spacing;
+            float x = insetStartX + i * spacing;
             b2BodyDef nodeDef = makeUnderwaterBodyDef(b2Vec2(x, restY), 0.0f);
             nodeDef.linearDamping = kSandLinearDamping;
             nodeDef.fixedRotation = true;
@@ -1185,7 +1200,7 @@ namespace {
 
         // 5. Checkpoint centered horizontally and vertically inside the cave opening
         float entranceCenterX = (kCaveEntranceStartX + kCaveEntranceEndX) * 0.5f; // 30.75m
-        outCavesCheckpoint = createCheckpoint(world, b2Vec2(entranceCenterX, kSandRestY));
+        outCavesCheckpoint = createCheckpoint(world, b2Vec2(kCaveEntranceCenterX, kSandRestY));
     }
 
 
