@@ -1,1 +1,7 @@
-﻿  AppPhys2Assignment4.vcxproj -> D:\iAcademy\EMC 21\AppPhys2\VSProjects\Assignment4\x64\Debug\AppPhys2Assignment4.exe
+﻿  main.cpp
+C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\shared\minwindef.h(130,9): warning C4005: 'APIENTRY': macro redefinition
+  (compiling source file 'src/main.cpp')
+      D:\iAcademy\EMC 21\AppPhys2\VSProjects\Assignment4\include\glad\glad.h(32,9):
+      see previous definition of 'APIENTRY'
+  
+  AppPhys2Assignment4.vcxproj -> D:\iAcademy\EMC 21\AppPhys2\VSProjects\Assignment4\x64\Debug\AppPhys2Assignment4.exe

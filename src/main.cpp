@@ -93,6 +93,19 @@ namespace {
     constexpr float kCheckpointHalfHeight = 1.2f;
     constexpr float kCheckpointCenterRadius = 0.1f;
 
+    constexpr float kViewWidth = kWindowWidth / kPixelsPerMeter;   // 37.5m visible width
+    constexpr float kViewHeight = kWindowHeight / kPixelsPerMeter; // 28.125m visible height
+
+    constexpr float kCameraStartX = 0.0f;
+    constexpr float kCameraStartY = 0.0f;
+    constexpr float kCameraMinY = -kViewHeight * 2.0f;
+
+    struct Camera {
+        b2Vec2 pos{ 0.0f, 0.0f }; // Bottom-left world coordinate of the camera viewport
+    };
+
+    Camera gCamera;
+
     struct Magnet {
         b2Body* body = nullptr;
         b2Vec2 pos{ 0.0f, 0.0f };
@@ -147,20 +160,22 @@ namespace {
     constexpr float kWorldWidth = kWindowWidth / kPixelsPerMeter;
 
     float metersToPixelsX(float xMeters) {
-        return xMeters * kPixelsPerMeter;
+        return (xMeters - gCamera.pos.x) * kPixelsPerMeter;
     }
 
     float metersToPixelsY(float yMeters) {
-        return kWindowHeight - yMeters * kPixelsPerMeter;
+        return kWindowHeight - (yMeters - gCamera.pos.y) * kPixelsPerMeter;
     }
 
     float pixelsToMetersX(float xPixels) {
-        return xPixels / kPixelsPerMeter;
+        return (xPixels / kPixelsPerMeter) + gCamera.pos.x;
     }
 
     float pixelsToMetersY(float yPixels) {
-        return (kWindowHeight - yPixels) / kPixelsPerMeter;
+        return ((kWindowHeight - yPixels) / kPixelsPerMeter) + gCamera.pos.y;
     }
+
+    
 
     class SandContactListener : public b2ContactListener {
     public:
@@ -986,6 +1001,46 @@ namespace {
         }
     }
 
+    void updateCamera(Camera& cam, const Magnet& magnet, const std::vector<FishingLine>& fishingLines, float dt) {
+        b2Vec2 magnetPos = magnet.body->GetPosition();
+        float targetCenterY = magnetPos.y;
+
+        if (!fishingLines.empty() && fishingLines.back().anchor != nullptr) {
+            float dyToAnchor = fishingLines.back().anchor->GetPosition().y - magnetPos.y;
+            float anchorBiasY = std::clamp(0.2f * dyToAnchor, -4.0f, 4.0f);
+            targetCenterY += anchorBiasY;
+        }
+
+        float desiredBottomY = targetCenterY - kViewHeight * 0.5f;
+
+        // Lock X to 0.0f, never go higher than kCameraStartY (0.0f), and clamp at bottom depth
+        cam.pos.x = kCameraStartX;
+        desiredBottomY = std::clamp(desiredBottomY, kCameraMinY, kCameraStartY);
+
+        float smoothFactor = 1.0f - std::exp(-6.0f * dt);
+        cam.pos.y += smoothFactor * (desiredBottomY - cam.pos.y);
+    }
+
+    void drawOffscreenAnchorIndicator(const std::vector<FishingLine>& fishingLines) {
+        if (fishingLines.empty() || fishingLines.back().anchor == nullptr) return;
+
+        b2Vec2 anchorPos = fishingLines.back().anchor->GetPosition();
+        float px = metersToPixelsX(anchorPos.x);
+        float py = metersToPixelsY(anchorPos.y);
+
+        // Only draw if anchor is outside the visible screen
+        if (px >= 0.0f && px <= static_cast<float>(kWindowWidth) &&
+            py >= 0.0f && py <= static_cast<float>(kWindowHeight)) {
+            return;
+        }
+
+        float marginPx = 28.0f;
+        float clampedPx = std::clamp(px, marginPx, static_cast<float>(kWindowWidth) - marginPx);
+        float clampedPy = std::clamp(py, marginPx, static_cast<float>(kWindowHeight) - marginPx);
+
+        b2Vec2 indicatorWorld(pixelsToMetersX(clampedPx), pixelsToMetersY(clampedPy));
+        drawCircle(indicatorWorld, 0.25f, 1.0f, 0.85f, 0.3f); // Gold buoy indicator at screen edge
+    }
 
 
 }  // namespace
@@ -1031,6 +1086,10 @@ int main() {
         // Spawn right at the rod anchor
         b2Vec2 rodAnchorPos(kRodAnchorX, kRodAnchorY);
         Magnet magnet = createMagnet(world, rodAnchorPos);
+
+        gCamera.pos.Set(kCameraStartX, kCameraStartY);
+
+
 		//plunge the magnet downward at a fixed speed to start the game
         b2Vec2 plungeVelocity(0.0f, -20.0f);
         magnet.vel = plungeVelocity;
@@ -1060,6 +1119,8 @@ int main() {
                 applyMagnetField(world, magnet, attachedJoints, input);
                 updateSandBed(sandBed);
                 world.Step(kStepDt, kVelocityIterations, kPositionIterations);
+                updateCamera(gCamera, magnet, fishingLines, kStepDt);
+
                 updateParticles(particles, kStepDt);
                 updateCheckpoint(world, cavesCheckpoint, balls, attachedJoints, fishingLines, magnet);
                 magnet.pos = magnet.body->GetPosition();
@@ -1084,7 +1145,6 @@ int main() {
 
             // In your render section:
             drawMagnetCone(magnet, input.pullActive);
-            drawCircle(magnet.body->GetPosition(), kMagnetRadius, 0.3f, 0.7f, 1.0f);
 
             // Draw aim indicator line pointing toward the mouse cursor
             b2Vec2 magPos = magnet.body->GetPosition();
@@ -1098,6 +1158,8 @@ int main() {
             drawCircle(magnet.body->GetPosition(), kMagnetRadius, 0.3f, 0.7f, 1.0f);
 
             drawCheckpoint(cavesCheckpoint);
+
+            drawOffscreenAnchorIndicator(fishingLines);
 
             window.swapBuffers();
             window.pollEvents();
