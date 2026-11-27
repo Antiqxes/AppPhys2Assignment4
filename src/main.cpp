@@ -1159,6 +1159,84 @@ namespace {
         drawCircle(indicatorWorld, 0.25f, 1.0f, 0.85f, 0.3f); // Gold buoy indicator at screen edge
     }
 
+    struct CurrentZone {
+        b2Vec2 center{ 0.0f, 0.0f };
+        float radiusX = 3.0f;      // Supports both oval (left) and circular (center) loops
+        float radiusY = 3.0f;
+        float swirlStrength = 18.0f;
+        bool counterClockwise = true;
+    };
+
+    void applyCurrentToBody(b2Body* body, const CurrentZone& zone) {
+        if (!body || body->GetType() != b2_dynamicBody) return;
+
+        b2Vec2 rel = body->GetPosition() - zone.center;
+        // Normalize position into ellipse space: (x/rx)^2 + (y/ry)^2 <= 1
+        float nx = rel.x / zone.radiusX;
+        float ny = rel.y / zone.radiusY;
+        float normDistSq = nx * nx + ny * ny;
+
+        if (normDistSq > 1.0f || normDistSq < 0.001f) return;
+
+        // Tangent vector for ellipse swirl
+        b2Vec2 tangent(-ny * zone.radiusX, nx * zone.radiusY);
+        if (!zone.counterClockwise) {
+            tangent = -tangent;
+        }
+        tangent.Normalize();
+
+        // Gentle inward pull so objects stay inside the current track instead of flying out
+        b2Vec2 inward(-nx, -ny);
+        inward.Normalize();
+
+        float falloff = 1.0f - std::sqrt(normDistSq) * 0.4f;
+        b2Vec2 force = (zone.swirlStrength * falloff) * (tangent + 0.25f * inward);
+        body->ApplyForceToCenter(force, true);
+    }
+
+    void updateCurrentZones(const std::vector<CurrentZone>& zones,
+        Magnet& magnet,
+        const std::vector<b2Body*>& balls,
+        const std::vector<FishingLine>& fishingLines) {
+        for (const CurrentZone& zone : zones) {
+            applyCurrentToBody(magnet.body, zone);
+            for (b2Body* ball : balls) {
+                applyCurrentToBody(ball, zone);
+            }
+            for (const FishingLine& line : fishingLines) {
+                for (b2Body* seg : line.segments) {
+                    applyCurrentToBody(seg, zone);
+                }
+            }
+        }
+    }
+
+    void drawCurrentZones(const std::vector<CurrentZone>& zones) {
+        for (const CurrentZone& zone : zones) {
+            constexpr int kLoopSegments = 32;
+            for (int i = 0; i < kLoopSegments; ++i) {
+                float a1 = 2.0f * kPi * i / kLoopSegments;
+                float a2 = 2.0f * kPi * (i + 1) / kLoopSegments;
+                b2Vec2 p1(zone.center.x + zone.radiusX * std::cos(a1),
+                    zone.center.y + zone.radiusY * std::sin(a1));
+                b2Vec2 p2(zone.center.x + zone.radiusX * std::cos(a2),
+                    zone.center.y + zone.radiusY * std::sin(a2));
+                drawLine(p1, p2, 0.55f, 0.35f, 0.85f); // Soft purple current loop
+
+                // Draw directional flow arrowheads every 8 segments
+                if (i % 8 == 0) {
+                    b2Vec2 dir = p2 - p1;
+                    dir.Normalize();
+                    b2Vec2 perp(-dir.y, dir.x);
+                    b2Vec2 tip = p2;
+                    drawLine(tip, tip - 0.45f * dir + 0.28f * perp, 0.70f, 0.45f, 0.95f);
+                    drawLine(tip, tip - 0.45f * dir - 0.28f * perp, 0.70f, 0.45f, 0.95f);
+                }
+            }
+        }
+    }
+
+
     void buildShallowsLevel(b2World& world,
         std::vector<RockBox>& rocks,
         std::vector<SandBed>& sandBeds,
