@@ -1159,6 +1159,12 @@ namespace {
         drawCircle(indicatorWorld, 0.25f, 1.0f, 0.85f, 0.3f); // Gold buoy indicator at screen edge
     }
 
+    struct CurrentParticle {
+        float theta = 0.0f;       // Angle around the ellipse (radians)
+        float trackScale = 0.75f; // Radial band inside the loop (0.55 to 0.95)
+        float alpha = 0.7f;       // Brightness variation
+    };
+
     struct CurrentZone {
         b2Vec2 center{ 0.0f, 0.0f };
         float radiusX = 3.0f;
@@ -1166,7 +1172,20 @@ namespace {
         float flowSpeed = 3.5f;   // Target drift speed along the loop (m/s)
         float grip = 3.5f;        // How smoothly the stream guides objects into the track
         bool counterClockwise = true;
+        std::vector<CurrentParticle> streamParticles;
     };
+
+    void initCurrentZoneParticles(CurrentZone& zone, int count = 28) {
+        zone.streamParticles.clear();
+        zone.streamParticles.reserve(count);
+        for (int i = 0; i < count; ++i) {
+            CurrentParticle p;
+            p.theta = (2.0f * kPi * static_cast<float>(i)) / static_cast<float>(count) + randomRange(-0.1f, 0.1f);
+            p.trackScale = randomRange(0.55f, 0.95f);
+            p.alpha = randomRange(0.45f, 0.95f);
+            zone.streamParticles.push_back(p);
+        }
+    }
 
     void applyCurrentToBody(b2Body* body, const CurrentZone& zone, float dt) {
         if (!body || body->GetType() != b2_dynamicBody) return;
@@ -1204,44 +1223,58 @@ namespace {
     }
 
 
-    void updateCurrentZones(const std::vector<CurrentZone>& zones,
+    void updateCurrentZones(std::vector<CurrentZone>& zones,
         Magnet& magnet,
         const std::vector<b2Body*>& balls,
         float dt) {
-        for (const CurrentZone& zone : zones) {
+        for (CurrentZone& zone : zones) {
+            // 1. Steer physical bodies
             applyCurrentToBody(magnet.body, zone, dt);
             for (b2Body* ball : balls) {
                 applyCurrentToBody(ball, zone, dt);
             }
+
+            // 2. Advance visual stream particles along the elliptical path
+            float avgRadius = 0.5f * (zone.radiusX + zone.radiusY);
+            float angularSpeed = zone.flowSpeed / std::max(avgRadius, 0.5f);
+            float dirSign = zone.counterClockwise ? 1.0f : -1.0f;
+
+            for (CurrentParticle& p : zone.streamParticles) {
+                p.theta += dirSign * angularSpeed * dt;
+                if (p.theta > 2.0f * kPi) p.theta -= 2.0f * kPi;
+                if (p.theta < 0.0f) p.theta += 2.0f * kPi;
+            }
         }
-        // Keep magnet's Verlet velocity synced with the stream
         magnet.vel = magnet.body->GetLinearVelocity();
     }
 
+
     void drawCurrentZones(const std::vector<CurrentZone>& zones) {
         for (const CurrentZone& zone : zones) {
-            constexpr int kLoopSegments = 32;
-            for (int i = 0; i < kLoopSegments; ++i) {
-                float a1 = 2.0f * kPi * i / kLoopSegments;
-                float a2 = 2.0f * kPi * (i + 1) / kLoopSegments;
-                b2Vec2 p1(zone.center.x + zone.radiusX * std::cos(a1),
-                    zone.center.y + zone.radiusY * std::sin(a1));
-                b2Vec2 p2(zone.center.x + zone.radiusX * std::cos(a2),
-                    zone.center.y + zone.radiusY * std::sin(a2));
-                drawLine(p1, p2, 0.55f, 0.35f, 0.85f); // Soft purple current loop
+            float dirSign = zone.counterClockwise ? 1.0f : -1.0f;
+            float avgRadius = 0.5f * (zone.radiusX + zone.radiusY);
+            // Streak angular length proportional to flowSpeed (~0.45m long streaks)
+            float streakArc = (0.45f / std::max(avgRadius, 0.5f)) * dirSign;
 
-                // Draw directional flow arrowheads every 8 segments
-                if (i % 8 == 0) {
-                    b2Vec2 dir = p2 - p1;
-                    dir.Normalize();
-                    b2Vec2 perp(-dir.y, dir.x);
-                    b2Vec2 tip = p2;
-                    drawLine(tip, tip - 0.45f * dir + 0.28f * perp, 0.70f, 0.45f, 0.95f);
-                    drawLine(tip, tip - 0.45f * dir - 0.28f * perp, 0.70f, 0.45f, 0.95f);
-                }
+            for (const CurrentParticle& p : zone.streamParticles) {
+                float rx = zone.radiusX * p.trackScale;
+                float ry = zone.radiusY * p.trackScale;
+
+                float tailTheta = p.theta - streakArc;
+                b2Vec2 tailPos(zone.center.x + rx * std::cos(tailTheta),
+                    zone.center.y + ry * std::sin(tailTheta));
+                b2Vec2 headPos(zone.center.x + rx * std::cos(p.theta),
+                    zone.center.y + ry * std::sin(p.theta));
+
+                // Cool aerated underwater stream color (soft cyan-blue)
+                float r = 0.45f * p.alpha;
+                float g = 0.80f * p.alpha;
+                float b = 0.95f * p.alpha;
+                drawLine(tailPos, headPos, r, g, b);
             }
         }
     }
+
 
 
     void buildShallowsLevel(b2World& world,
@@ -1283,6 +1316,7 @@ namespace {
             .grip = 3.5f,
             .counterClockwise = true
             });
+        initCurrentZoneParticles(currentZones.back(), 32);
 
         // Central circular vortex surrounding the U-shaped rock pocket
         currentZones.push_back(CurrentZone{
@@ -1293,6 +1327,7 @@ namespace {
             .grip = 3.0f,
             .counterClockwise = true
             });
+        initCurrentZoneParticles(currentZones.back(), 36);
 
         // 6. Place the 5 Magnetic Trash Pieces (Red circles in your sketch)
         spawnTrash(4.2f, 4.0f, true);           // #1: Bottom-left sand bed below the vertical vortex
