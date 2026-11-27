@@ -1161,54 +1161,61 @@ namespace {
 
     struct CurrentZone {
         b2Vec2 center{ 0.0f, 0.0f };
-        float radiusX = 3.0f;      // Supports both oval (left) and circular (center) loops
+        float radiusX = 3.0f;
         float radiusY = 3.0f;
-        float swirlStrength = 18.0f;
+        float flowSpeed = 3.5f;   // Target drift speed along the loop (m/s)
+        float grip = 3.5f;        // How smoothly the stream guides objects into the track
         bool counterClockwise = true;
     };
 
-    void applyCurrentToBody(b2Body* body, const CurrentZone& zone) {
+    void applyCurrentToBody(b2Body* body, const CurrentZone& zone, float dt) {
         if (!body || body->GetType() != b2_dynamicBody) return;
 
         b2Vec2 rel = body->GetPosition() - zone.center;
-        // Normalize position into ellipse space: (x/rx)^2 + (y/ry)^2 <= 1
         float nx = rel.x / zone.radiusX;
         float ny = rel.y / zone.radiusY;
-        float normDistSq = nx * nx + ny * ny;
+        float normDist = std::sqrt(nx * nx + ny * ny);
 
-        if (normDistSq > 1.0f || normDistSq < 0.001f) return;
+        // Outside the outer boundary or dead-center
+        if (normDist > 1.0f || normDist < 0.001f) return;
 
-        // Tangent vector for ellipse swirl
+        // 1. Tangent direction along the ellipse loop
         b2Vec2 tangent(-ny * zone.radiusX, nx * zone.radiusY);
         if (!zone.counterClockwise) {
             tangent = -tangent;
         }
         tangent.Normalize();
 
-        // Gentle inward pull so objects stay inside the current track instead of flying out
-        b2Vec2 inward(-nx, -ny);
-        inward.Normalize();
+        // 2. Radial correction toward the main current track (75% of outer radius)
+        // Pushes inward if near the outer edge, pushes outward if near the center
+        b2Vec2 radialOut(nx / zone.radiusX, ny / zone.radiusY);
+        radialOut.Normalize();
+        float trackOffset = normDist - 0.75f; // Positive = too far out, Negative = too far in
+        b2Vec2 radialCorrection = -std::clamp(trackOffset * 2.0f, -0.6f, 0.6f) * radialOut;
 
-        float falloff = 1.0f - std::sqrt(normDistSq) * 0.4f;
-        b2Vec2 force = (zone.swirlStrength * falloff) * (tangent + 0.25f * inward);
-        body->ApplyForceToCenter(force, true);
+        // 3. Desired stream velocity along the loop
+        b2Vec2 desiredFlowVel = zone.flowSpeed * (tangent + radialCorrection);
+
+        // 4. Gently steer current velocity toward desiredFlowVel (never flings)
+        b2Vec2 currentVel = body->GetLinearVelocity();
+        float blend = 1.0f - std::exp(-zone.grip * dt);
+        b2Vec2 newVel = currentVel + blend * (desiredFlowVel - currentVel);
+        body->SetLinearVelocity(newVel);
     }
+
 
     void updateCurrentZones(const std::vector<CurrentZone>& zones,
         Magnet& magnet,
         const std::vector<b2Body*>& balls,
-        const std::vector<FishingLine>& fishingLines) {
+        float dt) {
         for (const CurrentZone& zone : zones) {
-            applyCurrentToBody(magnet.body, zone);
+            applyCurrentToBody(magnet.body, zone, dt);
             for (b2Body* ball : balls) {
-                applyCurrentToBody(ball, zone);
-            }
-            for (const FishingLine& line : fishingLines) {
-                for (b2Body* seg : line.segments) {
-                    applyCurrentToBody(seg, zone);
-                }
+                applyCurrentToBody(ball, zone, dt);
             }
         }
+        // Keep magnet's Verlet velocity synced with the stream
+        magnet.vel = magnet.body->GetLinearVelocity();
     }
 
     void drawCurrentZones(const std::vector<CurrentZone>& zones) {
@@ -1240,6 +1247,7 @@ namespace {
     void buildShallowsLevel(b2World& world,
         std::vector<RockBox>& rocks,
         std::vector<SandBed>& sandBeds,
+        std::vector<CurrentZone>& currentZones,
         std::deque<BodyData>& bodyDataList,
         std::vector<b2Body*>& balls,
         Checkpoint& outCavesCheckpoint) {
@@ -1248,38 +1256,55 @@ namespace {
             balls.push_back(createBall(world, b2Vec2(x, y), &bodyDataList.back()));
             };
 
-        // 1. Split Sand Bed around the Cave Entrance Chute [27.0m .. 34.5m]
+        // 1. Bottom Split Sand Bed around the Cave Entrance Checkpoint [29.55m .. 31.95m]
         sandBeds.push_back(createSandBed(world, 0.0f, kCaveEntranceStartX, kSandRestY, kSandFloorY));
         sandBeds.push_back(createSandBed(world, kCaveEntranceEndX, kWorldWidth, kSandRestY, kSandFloorY));
 
-        // 2. Shallows Rock Formations
-        // Mid-water coral/rock island (teaches line snagging over/under + upward cone pull)
-        rocks.push_back(createRockBox(world, 15.5f, 13.0f, 2.2f, 0.7f));
+        // 2. Elevated Sand Shelf (top-middle beige bar in your sketch)
+        sandBeds.push_back(createSandBed(world, 10.5f, 31.5f, 19.8f, 18.8f));
 
-        // Low ridge on sand bed (creates a sandy pocket for Trash #4)
-        rocks.push_back(createRockBox(world, 18.0f, 3.8f, 0.45f, 0.8f));
+        // 3. U-Shaped Rock Pocket in the Center (holds Trash #2)
+        float uCenterX = 17.8f;
+        float uBaseY = 11.2f;
+        rocks.push_back(createRockBox(world, uCenterX, uBaseY, 1.5f, 0.35f));         // Bottom of U
+        rocks.push_back(createRockBox(world, uCenterX - 1.15f, uBaseY + 1.15f, 0.35f, 0.9f)); // Left wall of U
+        rocks.push_back(createRockBox(world, uCenterX + 1.15f, uBaseY + 1.15f, 0.35f, 0.9f)); // Right wall of U
 
-        // Guard lip on the left edge of the cave chute so trash doesn't roll down accidentally
-        rocks.push_back(createRockBox(world, kCaveEntranceStartX - 0.35f, 3.6f, 0.35f, 0.6f));
+        // 4. Right Rock Ledge jutting out from the right wall (black horizontal bar in your sketch)
+        rocks.push_back(createRockBox(world, 32.0f, 10.2f, 5.5f, 0.45f));
 
-        // High right wall ledge above the right sand shelf (holds Trash #5)
-        rocks.push_back(createRockBox(world, 35.8f, 11.5f, 1.7f, 0.55f));
+        // 5. Two Counter-Clockwise Swirling Current Loops (purple loops in your sketch)
+        // Left vertical oval vortex
+        currentZones.push_back(CurrentZone{
+            .center = b2Vec2(4.5f, 14.5f),
+            .radiusX = 2.6f,
+            .radiusY = 5.8f,
+            .flowSpeed = 3.5f,
+            .grip = 3.5f,
+            .counterClockwise = true
+            });
 
-        // 3. Place the 5 Magnetic Trash Pieces (Red)
-        spawnTrash(7.5f, 4.0f, true);   // #1: Easy pickup right below start plunge
-        spawnTrash(11.5f, 4.0f, true);  // #2: Open sand pickup
-        spawnTrash(15.5f, 14.2f, true); // #3: Resting atop the mid-water rock island
-        spawnTrash(19.5f, 4.0f, true);  // #4: Tucked behind the low sand ridge
-        spawnTrash(35.5f, 12.5f, true); // #5: High right ledge near max tether reach
+        // Central circular vortex surrounding the U-shaped rock pocket
+        currentZones.push_back(CurrentZone{
+            .center = b2Vec2(uCenterX, uBaseY + 1.1f),
+            .radiusX = 4.4f,
+            .radiusY = 3.8f,
+            .flowSpeed = 3.2f,
+            .grip = 3.0f,
+            .counterClockwise = true
+            });
 
-        // 4. Non-magnetic decoy stones (Gray)
-        spawnTrash(9.5f, 4.0f, false);
-        spawnTrash(22.0f, 4.0f, false);
+        // 6. Place the 5 Magnetic Trash Pieces (Red circles in your sketch)
+        spawnTrash(4.2f, 4.0f, true);           // #1: Bottom-left sand bed below the vertical vortex
+        spawnTrash(uCenterX, uBaseY + 0.8f, true); // #2: Nested inside the U-shaped rock pocket
+        spawnTrash(21.5f, 20.5f, true);         // #3: Resting on top of the upper sand shelf
+        spawnTrash(32.5f, 11.2f, true);         // #4: Resting on top of the right rock ledge
+        spawnTrash(35.0f, 4.0f, true);          // #5: Tucked on the bottom-right sand bed under the ledge
 
-        // 5. Checkpoint centered horizontally and vertically inside the cave opening
-        float entranceCenterX = (kCaveEntranceStartX + kCaveEntranceEndX) * 0.5f; // 30.75m
+        // 7. Orange Checkpoint filling the chute gap at the bottom right
         outCavesCheckpoint = createCheckpoint(world, b2Vec2(kCaveEntranceCenterX, kSandRestY));
     }
+
 
 
 }  // namespace
@@ -1307,8 +1332,9 @@ int main() {
         std::vector<b2Body*> balls;
         std::vector<b2Joint*> attachedJoints;
         Checkpoint cavesCheckpoint;
+        std::vector<CurrentZone> currentZones;
 
-        buildShallowsLevel(world, rocks, sandBeds, bodyDataList, balls, cavesCheckpoint);
+        buildShallowsLevel(world, rocks, sandBeds, currentZones, bodyDataList, balls, cavesCheckpoint);
 
         // Spawn right at the rod anchor
         b2Vec2 rodAnchorPos(kRodAnchorX, kRodAnchorY);
@@ -1344,6 +1370,7 @@ int main() {
                 for (SandBed& bed : sandBeds) {
                     updateSandBed(bed);
                 }
+                updateCurrentZones(currentZones, magnet, balls, kStepDt);
                 world.Step(kStepDt, kVelocityIterations, kPositionIterations);
                 updateCamera(gCamera, magnet, fishingLines, kStepDt);
 
@@ -1356,6 +1383,7 @@ int main() {
 
             glClear(GL_COLOR_BUFFER_BIT);
 
+            drawCurrentZones(currentZones);
             drawRocks(rocks);
             for (const SandBed& bed : sandBeds) {
                 drawSandBed(bed);
