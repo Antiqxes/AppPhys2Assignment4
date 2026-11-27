@@ -412,7 +412,8 @@ namespace {
         bodyDef.type = b2_dynamicBody;   // Collides with static ground & walls
         bodyDef.position = startPos;
         bodyDef.gravityScale = 0.0f;     // Neutrally buoyant (won't sink)
-        bodyDef.fixedRotation = true;    // Keeps magnet upright when carrying balls
+        bodyDef.fixedRotation = false;   // Allow magnet to rotate toward mouse aim
+        bodyDef.angularDamping = 10.0f;  // Prevents wild spinning when bumped
         bodyDef.bullet = true;           // Prevents tunneling at max speed
         b2Body* body = world.CreateBody(&bodyDef);
 
@@ -433,7 +434,7 @@ namespace {
     }
 
     void updateMagnetVerlet(Magnet& magnet, const gfx::InputState& input, float dt) {
-        // 1. Update aim direction toward mouse cursor (still works while paused)
+        // 1. Update aim direction toward mouse cursor
         b2Vec2 mouseWorldPos(pixelsToMetersX(input.mousePixelPos.x),
             pixelsToMetersY(input.mousePixelPos.y));
         b2Vec2 toMouse = mouseWorldPos - magnet.body->GetPosition();
@@ -442,7 +443,18 @@ namespace {
             magnet.aimDir = toMouse;
         }
 
-        // Freeze movement while docked
+        // Rotate magnet body toward aimDir so welded objects orbit with it
+        float targetAngle = std::atan2(magnet.aimDir.y, magnet.aimDir.x);
+        float angleDiff = targetAngle - magnet.body->GetAngle();
+        // Wrap angleDiff into [-pi, pi] so the magnet always takes the shortest turn
+        while (angleDiff > kPi) angleDiff -= 2.0f * kPi;
+        while (angleDiff < -kPi) angleDiff += 2.0f * kPi;
+
+        constexpr float kMaxTurnSpeed = 18.0f; // rad/s
+        float angularVel = std::clamp(angleDiff / dt, -kMaxTurnSpeed, kMaxTurnSpeed);
+        magnet.body->SetAngularVelocity(angularVel);
+
+        // Freeze linear movement while docked
         if (magnet.dockPauseTimer > 0.0f) {
             magnet.dockPauseTimer = std::max(0.0f, magnet.dockPauseTimer - dt);
             magnet.wasDockPaused = true;
