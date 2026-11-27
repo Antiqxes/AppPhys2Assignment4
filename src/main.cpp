@@ -73,7 +73,7 @@ namespace {
     constexpr float kRodAnchorX = 150.0f / kPixelsPerMeter; // 4.6875f meters from left edge
     constexpr float kRodAnchorY = kWindowHeight / kPixelsPerMeter; // 28.125f meters (top edge)
     constexpr float kLineThickness = 2.0f;
-    constexpr int kLineSegments = 36;
+    constexpr int kLineSegments = 60;
     constexpr float kLineSegmentHalfLen = 0.35f;
     constexpr float kLineSegmentHalfThick = 0.04f;
     constexpr float kMaxLineLength = kLineSegments * (kLineSegmentHalfLen * 2.0f);
@@ -356,11 +356,15 @@ namespace {
                 0.0f, 0.76f, 0.65f, 0.42f);
         }
 
-        // 2. Draw solid dark rock base underneath the sand shelf so the chute edges look solid
+        // 2. Draw solid dark rock core matching the exact static collider bounds
+        float coreBottomY = bed.floorY - 0.5f;
+        float coreTopY = bed.restY - kSandNodeRadius * 0.5f;
+        float coreCenterY = (coreBottomY + coreTopY) * 0.5f;
+        float coreHeight = coreTopY - coreBottomY;
         float rockCenterX = (bed.startX + bed.endX) * 0.5f;
-        drawBoxBody(bed.container, shelfWidth * 0.5f, 0.5f, 0.28f, 0.30f, 0.35f);
-        gfx::drawBox(metersToPixelsX(rockCenterX), metersToPixelsY(bed.floorY),
-            shelfWidth * kPixelsPerMeter, 1.0f * kPixelsPerMeter, 0.0f, 0.28f, 0.30f, 0.35f);
+
+        gfx::drawBox(metersToPixelsX(rockCenterX), metersToPixelsY(coreCenterY),
+            shelfWidth * kPixelsPerMeter, coreHeight * kPixelsPerMeter, 0.0f, 0.28f, 0.30f, 0.35f);
 
         // 3. Draw top sand crust line
         for (size_t i = 0; i < bed.nodes.size() - 1; ++i) {
@@ -371,8 +375,6 @@ namespace {
             drawLine(p1, p2, 0.88f, 0.78f, 0.52f);
         }
     }
-
-
 
     b2BodyDef makeUnderwaterBodyDef(b2Vec2 position, float gravityScale = 1.0f) {
         b2BodyDef def;
@@ -803,10 +805,17 @@ namespace {
         float width = endX - startX;
         float centerX = (startX + endX) * 0.5f;
 
-        // 1. Static rock shelf underneath this sand bed (stops at startX and endX!)
+        // 1. Static rock/packed-sand core underneath the top deformable sand layer
+        // Spans from (floorY - 0.5f) all the way up to (restY - kSandNodeRadius * 0.5f)
+        // so nothing can slip sideways underneath the sand bed at cave openings
         b2BodyDef containerDef;
         containerDef.position.Set(0.0f, 0.0f);
         bed.container = world.CreateBody(&containerDef);
+
+        float coreBottomY = floorY - 0.5f;
+        float coreTopY = restY - kSandNodeRadius * 0.5f;
+        float coreCenterY = (coreBottomY + coreTopY) * 0.5f;
+        float coreHalfHeight = (coreTopY - coreBottomY) * 0.5f;
 
         b2PolygonShape boxShape;
         b2FixtureDef wallFix;
@@ -814,7 +823,7 @@ namespace {
         wallFix.friction = 0.8f;
         wallFix.filter.categoryBits = kCategoryGround;
 
-        boxShape.SetAsBox(width * 0.5f, 0.5f, b2Vec2(centerX, floorY), 0.0f);
+        boxShape.SetAsBox(width * 0.5f, coreHalfHeight, b2Vec2(centerX, coreCenterY), 0.0f);
         bed.container->CreateFixture(&wallFix);
 
         // 2. Spawn sand nodes (~1 every 0.5m across this shelf's width)
