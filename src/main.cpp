@@ -586,7 +586,7 @@ namespace {
 
         if (!active) {
             // Subtle aim indicator when not pulling
-            drawLine(origin, origin + 1.0f * magnet.aimDir, 0.4f, 0.6f, 0.7f);
+            drawLine(origin, origin + 1.0f * magnet.aimDir, 0.35f, 0.65f, 0.90f);
             return;
         }
 
@@ -598,25 +598,46 @@ namespace {
         b2Vec2 rightEnd(origin.x + kMagnetPullRadius * std::cos(rightAngle),
             origin.y + kMagnetPullRadius * std::sin(rightAngle));
 
-        // 1. Draw the two outer cone side edges
-        drawLine(origin, leftEnd, 0.25f, 0.65f, 0.95f);
-        drawLine(origin, rightEnd, 0.25f, 0.65f, 0.95f);
+        // 1. Faint outer cone guide rails so aim bounds remain crisp
+        drawLine(origin, leftEnd, 0.15f, 0.40f, 0.65f);
+        drawLine(origin, rightEnd, 0.15f, 0.40f, 0.65f);
 
-        // 2. Draw a curved arc connecting the outer bounds of the cone
-        constexpr int kArcSegments = 8;
-        for (int i = 0; i < kArcSegments; ++i) {
-            float t1 = static_cast<float>(i) / static_cast<float>(kArcSegments);
-            float t2 = static_cast<float>(i + 1) / static_cast<float>(kArcSegments);
-            float a1 = rightAngle + t1 * (leftAngle - rightAngle);
-            float a2 = rightAngle + t2 * (leftAngle - rightAngle);
+        // 2. Pulsing blue wavefront arcs moving inward from kMagnetPullRadius -> kMagnetRadius
+        constexpr int kWaveCount = 4;
+        constexpr int kArcSegments = 10;
+        constexpr float kPulseSpeed = 1.6f; // Cycles per second (higher = faster inward pulse)
 
-            b2Vec2 p1(origin.x + kMagnetPullRadius * std::cos(a1),
-                origin.y + kMagnetPullRadius * std::sin(a1));
-            b2Vec2 p2(origin.x + kMagnetPullRadius * std::cos(a2),
-                origin.y + kMagnetPullRadius * std::sin(a2));
-            drawLine(p1, p2, 0.25f, 0.65f, 0.95f);
+        float time = static_cast<float>(glfwGetTime()) * kPulseSpeed;
+
+        for (int w = 0; w < kWaveCount; ++w) {
+            // Stagger each wave evenly across [0.0 .. 1.0]
+            float phase = std::fmod(time + static_cast<float>(w) / static_cast<float>(kWaveCount), 1.0f);
+
+            // phase = 0.0 -> outer edge (kMagnetPullRadius)
+            // phase = 1.0 -> magnet surface (kMagnetRadius)
+            float waveRadius = kMagnetPullRadius - phase * (kMagnetPullRadius - kMagnetRadius);
+
+            // Fade smoothly in at the outer edge and brighten as it pulls inward
+            float intensity = std::sin(phase * kPi); // 0 at start, peaks in middle, 0 right at magnet
+            float r = 0.15f + 0.25f * intensity;
+            float g = 0.50f + 0.40f * intensity;
+            float b = 0.85f + 0.15f * intensity;
+
+            for (int i = 0; i < kArcSegments; ++i) {
+                float t1 = static_cast<float>(i) / static_cast<float>(kArcSegments);
+                float t2 = static_cast<float>(i + 1) / static_cast<float>(kArcSegments);
+                float a1 = rightAngle + t1 * (leftAngle - rightAngle);
+                float a2 = rightAngle + t2 * (leftAngle - rightAngle);
+
+                b2Vec2 p1(origin.x + waveRadius * std::cos(a1),
+                    origin.y + waveRadius * std::sin(a1));
+                b2Vec2 p2(origin.x + waveRadius * std::cos(a2),
+                    origin.y + waveRadius * std::sin(a2));
+                drawLine(p1, p2, r, g, b);
+            }
         }
     }
+
 
 
     std::vector<b2Body*> findMagneticTargetsInCone(b2World& world, const Magnet& magnet) {
@@ -1420,9 +1441,6 @@ int main() {
 
             drawCurrentZones(currentZones);
             drawRocks(rocks);
-            for (const SandBed& bed : sandBeds) {
-                drawSandBed(bed);
-            }
             for (const SandBed& bed : sandBeds) {
                 drawSandBed(bed);
             }
