@@ -11,6 +11,7 @@ namespace gfx {
         b2Vec2 mousePixelPos{ 0.0f, 0.0f };
         bool pullActive = false;
         bool repelTriggered = false;
+        bool toggleFogTriggered = false;
     };
 
     InputState processInput(Window& window);

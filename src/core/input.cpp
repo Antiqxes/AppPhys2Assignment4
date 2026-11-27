@@ -41,6 +41,11 @@ namespace gfx {
         input.repelTriggered = repelDown && !wasRepelDown;
         wasRepelDown = repelDown;
 
+        static bool wasFogKeyDown = false;
+        bool fogKeyDown = window.isKeyPressed(GLFW_KEY_F);
+        input.toggleFogTriggered = fogKeyDown && !wasFogKeyDown;
+        wasFogKeyDown = fogKeyDown;
+
         return input;
     }
 

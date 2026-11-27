@@ -109,6 +109,13 @@ namespace {
     // Deepest floor at the bottom of the camera scroll (-56.25m)
     constexpr float kDeepestFloorY = kCameraMinY;
 
+    constexpr float kFogCellSize = 1.25f; // Size of each fog tile in meters
+    constexpr float kMaxVisRadius = 8.5f;   // Outer fog cutoff radius around magnet (meters)
+    constexpr float kInnerVisRadius = 4.5f; // Radius where quick fade into fog begins (meters)
+    constexpr float kFogR = 0.03f;
+    constexpr float kFogG = 0.06f;
+    constexpr float kFogB = 0.10f;
+
     struct Camera {
         b2Vec2 pos{ 0.0f, 0.0f }; // Bottom-left world coordinate of the camera viewport
     };
@@ -355,12 +362,17 @@ namespace {
     }
 
     void drawCircle(b2Vec2 center, float radius, float r, float g, float b) {
-        for (int i = 0; i < kCircleSegments; ++i) {
-            float a1 = 2.0f * kPi * i / kCircleSegments;
-            float a2 = 2.0f * kPi * (i + 1) / kCircleSegments;
-            drawLine(b2Vec2(center.x + radius * std::cos(a1), center.y + radius * std::sin(a1)),
-                b2Vec2(center.x + radius * std::cos(a2), center.y + radius * std::sin(a2)), r, g,
-                b);
+        float cx = metersToPixelsX(center.x);
+        float cy = metersToPixelsY(center.y);
+        float diameterPx = radius * 2.0f * kPixelsPerMeter;
+
+        // Number of overlapping diameter slices (12 slices = smooth filled circle)
+        constexpr int kSliceCount = 12;
+        float sliceThicknessPx = (kPi * diameterPx) / (2.0f * kSliceCount) + 1.0f;
+
+        for (int i = 0; i < kSliceCount; ++i) {
+            float angle = (kPi * static_cast<float>(i)) / static_cast<float>(kSliceCount);
+            gfx::drawBox(cx, cy, diameterPx, sliceThicknessPx, angle, r, g, b);
         }
     }
 
@@ -1384,7 +1396,178 @@ namespace {
         outCavesCheckpoint = createCheckpoint(world, b2Vec2(kCaveEntranceCenterX, kSandRestY));
     }
 
+    void updateSceneLighting(const Magnet& magnet,
+        const Checkpoint& cavesCheckpoint,
+        const std::vector<b2Body*>& balls,
+        bool magnetPulling) {
+        // 1. Depth-based ambient light: bright in Shallows (y >= 0), dark in Caves & Depths
+        float depthRatio = std::clamp(-gCamera.pos.y / (-kCameraMinY), 0.0f, 1.0f);
+        float ambientR = 0.85f - 0.72f * depthRatio; // 0.85 in Shallows -> 0.13 in Depths
+        float ambientG = 0.92f - 0.76f * depthRatio; // 0.92 in Shallows -> 0.16 in Depths
+        float ambientB = 1.00f - 0.75f * depthRatio; // 1.00 in Shallows -> 0.25 in Depths
 
+        // Also darken the water background color smoothly as you descend
+        glClearColor(0.18f * ambientR, 0.32f * ambientG, 0.38f * ambientB, 1.0f);
+
+        std::vector<gfx::Light2D> lights;
+        lights.reserve(16);
+
+        b2Vec2 magPos = magnet.body->GetPosition();
+        float magPxX = metersToPixelsX(magPos.x);
+        float magPxY = metersToPixelsY(magPos.y);
+
+        // 2. Magnet personal halo (soft 360° glow around the player)
+        lights.push_back(gfx::Light2D{
+            .x = magPxX,
+            .y = magPxY,
+            .radius = 4.5f * kPixelsPerMeter,
+            .r = 0.45f, .g = 0.80f, .b = 1.0f,
+            .intensity = 0.65f,
+            .coneCos = -1.0f // Point light
+            });
+
+        // 3. Magnet directional spotlight beam (brighter & wider when pulling!)
+        float beamRangeMeters = magnetPulling ? (kMagnetPullRadius * 1.6f) : (kMagnetPullRadius * 1.1f);
+        float beamHalfAngleRad = magnetPulling ? (kMagnetConeHalfAngleRad * 1.3f) : (22.0f * kPi / 180.0f);
+        lights.push_back(gfx::Light2D{
+            .x = magPxX,
+            .y = magPxY,
+            .radius = beamRangeMeters * kPixelsPerMeter,
+            .r = 0.65f, .g = 0.92f, .b = 1.0f,
+            .intensity = magnetPulling ? 1.35f : 0.85f,
+            .dirX = magnet.aimDir.x,
+            .dirY = -magnet.aimDir.y, // Flip Y for screen pixel space
+            .coneCos = std::cos(beamHalfAngleRad)
+            });
+
+        // 4. Checkpoint beacon glow
+        lights.push_back(gfx::Light2D{
+            .x = metersToPixelsX(cavesCheckpoint.pos.x),
+            .y = metersToPixelsY(cavesCheckpoint.pos.y),
+            .radius = 5.5f * kPixelsPerMeter,
+            .r = cavesCheckpoint.unlocked ? 0.3f : 1.0f,
+            .g = cavesCheckpoint.unlocked ? 1.0f : 0.75f,
+            .b = cavesCheckpoint.unlocked ? 0.5f : 0.25f,
+            .intensity = 0.95f,
+            .coneCos = -1.0f
+            });
+
+        // 5. Subtle red/orange glint on magnetic trash so players can spot it in dark caves
+        for (const b2Body* ball : balls) {
+            if (lights.size() >= 16) break;
+            auto* data = reinterpret_cast<BodyData*>(ball->GetUserData().pointer);
+            if (data && data->isMagnetic) {
+                b2Vec2 bPos = ball->GetPosition();
+                lights.push_back(gfx::Light2D{
+                    .x = metersToPixelsX(bPos.x),
+                    .y = metersToPixelsY(bPos.y),
+                    .radius = 2.0f * kPixelsPerMeter,
+                    .r = 1.0f, .g = 0.35f, .b = 0.30f,
+                    .intensity = 0.55f,
+                    .coneCos = -1.0f
+                    });
+            }
+        }
+
+        gfx::setLighting(ambientR, ambientG, ambientB, lights);
+    }
+
+    class ShadowRayCallback : public b2RayCastCallback {
+    public:
+        b2Vec2 hitPoint{ 0.0f, 0.0f };
+        float closestFraction = 1.0f;
+
+        float ReportFixture(b2Fixture* fixture, const b2Vec2& point,
+            const b2Vec2& normal, float fraction) override {
+            if (fixture->IsSensor()) return -1.0f;
+
+            // Only solid rock/ground walls cast hard shadows
+            if (fixture->GetFilterData().categoryBits == kCategoryGround) {
+                hitPoint = point;
+                closestFraction = fraction;
+                return fraction;
+            }
+            return -1.0f;
+        }
+    };
+
+    std::vector<float> buildVisibilityPolygonPixels(b2World& world,
+        b2Vec2 originWorld,
+        const std::vector<RockBox>& rocks,
+        const std::vector<SandBed>& sandBeds) {
+        std::vector<float> angles;
+        angles.reserve(rocks.size() * 12 + sandBeds.size() * 12 + 48);
+
+        // 1. Add 36 evenly spaced ring angles so open-water visibility forms a smooth circle
+        constexpr int kRingSamples = 36;
+        for (int i = 0; i < kRingSamples; ++i) {
+            float a = -kPi + (2.0f * kPi * static_cast<float>(i)) / static_cast<float>(kRingSamples);
+            angles.push_back(a);
+        }
+
+        auto addCornerAngles = [&](b2Vec2 corner) {
+            // Skip corners outside kMaxVisRadius so rays stay tightly focused
+            if ((corner - originWorld).LengthSquared() > (kMaxVisRadius + 1.0f) * (kMaxVisRadius + 1.0f)) {
+                return;
+            }
+            float baseAngle = std::atan2(corner.y - originWorld.y, corner.x - originWorld.x);
+            angles.push_back(baseAngle - 0.0015f);
+            angles.push_back(baseAngle);
+            angles.push_back(baseAngle + 0.0015f);
+            };
+
+        // 2. Add transformed corners of nearby RockBoxes
+        for (const RockBox& rock : rocks) {
+            b2Vec2 localCorners[4] = {
+                { -rock.halfWidth, -rock.halfHeight },
+                {  rock.halfWidth, -rock.halfHeight },
+                {  rock.halfWidth,  rock.halfHeight },
+                { -rock.halfWidth,  rock.halfHeight }
+            };
+            for (const b2Vec2& lc : localCorners) {
+                addCornerAngles(rock.body->GetWorldPoint(lc));
+            }
+        }
+
+        // 3. Add corners of nearby SandBed static cores
+        for (const SandBed& bed : sandBeds) {
+            float coreBottom = bed.floorY - 0.5f;
+            float coreTop = bed.restY - kSandNodeRadius * 0.5f;
+            addCornerAngles(b2Vec2(bed.startX, coreBottom));
+            addCornerAngles(b2Vec2(bed.endX, coreBottom));
+            addCornerAngles(b2Vec2(bed.endX, coreTop));
+            addCornerAngles(b2Vec2(bed.startX, coreTop));
+        }
+
+        // 4. Sort rays counter-clockwise around the magnet
+        std::sort(angles.begin(), angles.end());
+
+        // 5. Cast rays capped at kMaxVisRadius
+        std::vector<float> fanPixels;
+        fanPixels.reserve((angles.size() + 2) * 2);
+        fanPixels.push_back(metersToPixelsX(originWorld.x));
+        fanPixels.push_back(metersToPixelsY(originWorld.y));
+
+        for (float angle : angles) {
+            b2Vec2 endPoint(originWorld.x + kMaxVisRadius * std::cos(angle),
+                originWorld.y + kMaxVisRadius * std::sin(angle));
+
+            ShadowRayCallback callback;
+            callback.hitPoint = endPoint;
+            world.RayCast(&callback, originWorld, endPoint);
+
+            fanPixels.push_back(metersToPixelsX(callback.hitPoint.x));
+            fanPixels.push_back(metersToPixelsY(callback.hitPoint.y));
+        }
+
+        // Close the triangle fan loop back to the first hit point
+        if (fanPixels.size() >= 4) {
+            fanPixels.push_back(fanPixels[2]);
+            fanPixels.push_back(fanPixels[3]);
+        }
+
+        return fanPixels;
+    }
 
 }  // namespace
 
@@ -1394,6 +1577,7 @@ int main() {
 
         gfx::GlfwContext glfw;
         glfwWindowHint(GLFW_RESIZABLE, GLFW_FALSE);
+        glfwWindowHint(GLFW_STENCIL_BITS, 8);
         gfx::Window window({ .width = kWindowWidth, .height = kWindowHeight, .title = "Box2D" });
         gfx::initDraw(kWindowWidth, kWindowHeight);
 
@@ -1413,6 +1597,7 @@ int main() {
         Checkpoint cavesCheckpoint;
         std::vector<CurrentZone> currentZones;
 
+        bool fogOfWarEnabled = true;
         buildShallowsLevel(world, rocks, sandBeds, currentZones, bodyDataList, balls, cavesCheckpoint);
 
         // Spawn right at the rod anchor
@@ -1437,6 +1622,9 @@ int main() {
 
         while (!window.shouldClose()) {
             gfx::InputState input = gfx::processInput(window);
+            if (input.toggleFogTriggered) {
+                fogOfWarEnabled = !fogOfWarEnabled;
+            }
 
             double now = glfwGetTime();
             float frameTime = std::min(static_cast<float>(now - previousTime), kMaxFrameTime);
@@ -1460,42 +1648,86 @@ int main() {
                 accumulator -= kStepDt;
             }
 
-            glClear(GL_COLOR_BUFFER_BIT);
+            updateSceneLighting(magnet, cavesCheckpoint, balls, input.pullActive);
+            glClear(GL_COLOR_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
 
-            drawCurrentZones(currentZones);
-            drawRocks(rocks);
-            for (const SandBed& bed : sandBeds) {
-                drawSandBed(bed);
-            }
-            drawParticles(particles);
-
-            for (const b2Body* ball : balls) {
-                auto* data = reinterpret_cast<BodyData*>(ball->GetUserData().pointer);
-                if (data && data->isMagnetic) {
-                    drawCircle(ball->GetPosition(), kBallRadius, 1.0f, 0.35f, 0.35f); // Red = magnetic
+            // Helper lambda to draw all world geometry
+            auto renderWorldGeometry = [&]() {
+                drawCurrentZones(currentZones);
+                drawRocks(rocks);
+                for (const SandBed& bed : sandBeds) {
+                    drawSandBed(bed);
                 }
-                else {
-                    drawCircle(ball->GetPosition(), kBallRadius, 0.6f, 0.6f, 0.65f);  // Gray = non-magnetic
+                drawParticles(particles);
+
+                for (const b2Body* ball : balls) {
+                    auto* data = reinterpret_cast<BodyData*>(ball->GetUserData().pointer);
+                    if (data && data->isMagnetic) {
+                        drawCircle(ball->GetPosition(), kBallRadius, 1.0f, 0.35f, 0.35f);
+                    }
+                    else {
+                        drawCircle(ball->GetPosition(), kBallRadius, 0.6f, 0.6f, 0.65f);
+                    }
                 }
+
+                drawMagnetCone(magnet, input.pullActive);
+                for (const FishingLine& line : fishingLines) {
+                    drawFishingLine(line);
+                }
+                if (!cavesCheckpoint.unlocked) {
+                    drawFishingLine(cavesCheckpoint.nextLine);
+                }
+                drawCircle(magnet.body->GetPosition(), kMagnetRadius, 0.3f, 0.7f, 1.0f);
+                drawCheckpoint(cavesCheckpoint);
+                drawOffscreenAnchorIndicator(fishingLines);
+                };
+
+            // PASS 1: Draw entire scene with ambient depth light only (shadowed baseline)
+            float depthRatio = std::clamp(-gCamera.pos.y / (-kCameraMinY), 0.0f, 1.0f);
+            float ambR = 0.90f - 0.78f * depthRatio;
+            float ambG = 0.95f - 0.80f * depthRatio;
+            float ambB = 1.00f - 0.78f * depthRatio;
+            float shadowDim = 0.80f - 0.45f * depthRatio;
+            gfx::setLighting(ambR * shadowDim, ambG * shadowDim, ambB * shadowDim, {});
+            renderWorldGeometry();
+
+            // PASS 2: Write magnet's raycast visibility polygon into the Stencil Buffer
+            glEnable(GL_STENCIL_TEST);
+            glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+            glStencilFunc(GL_ALWAYS, 1, 0xFF);
+            glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
+
+            std::vector<float> visFan = buildVisibilityPolygonPixels(
+                world, magnet.body->GetPosition(), rocks, sandBeds);
+            gfx::drawTriangleFan(visFan, 1.0f, 1.0f, 1.0f, 1.0f);
+
+            // PASS 3: Re-render scene with full spotlight & quick radial fade into fog
+            glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+            glStencilFunc(GL_EQUAL, 1, 0xFF);
+            glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
+
+            b2Vec2 magWorld = magnet.body->GetPosition();
+            gfx::setFogFade(fogOfWarEnabled,
+                metersToPixelsX(magWorld.x),
+                metersToPixelsY(magWorld.y),
+                kInnerVisRadius * kPixelsPerMeter,
+                kMaxVisRadius * kPixelsPerMeter,
+                kFogR, kFogG, kFogB);
+
+            updateSceneLighting(magnet, cavesCheckpoint, balls, input.pullActive);
+            renderWorldGeometry();
+
+            // PASS 4: Fill everything outside the visibility polygon (stencil != 1) with matching fog
+            gfx::setFogFade(false, 0.0f, 0.0f, 0.0f, 0.0f, kFogR, kFogG, kFogB);
+            if (fogOfWarEnabled) {
+                glStencilFunc(GL_NOTEQUAL, 1, 0xFF);
+                gfx::setLighting(1.0f, 1.0f, 1.0f, {});
+                gfx::drawBox(kWindowWidth * 0.5f, kWindowHeight * 0.5f,
+                    static_cast<float>(kWindowWidth), static_cast<float>(kWindowHeight),
+                    0.0f, kFogR, kFogG, kFogB);
             }
 
-            // In your render section:
-            drawMagnetCone(magnet, input.pullActive);
-
-            // Draw aim indicator line pointing toward the mouse cursor
-            b2Vec2 magPos = magnet.body->GetPosition();
-
-            for (const FishingLine& line : fishingLines) {
-                drawFishingLine(line);
-            }
-            if (!cavesCheckpoint.unlocked) {
-                drawFishingLine(cavesCheckpoint.nextLine);
-            }
-            drawCircle(magnet.body->GetPosition(), kMagnetRadius, 0.3f, 0.7f, 1.0f);
-
-            drawCheckpoint(cavesCheckpoint);
-
-            drawOffscreenAnchorIndicator(fishingLines);
+            glDisable(GL_STENCIL_TEST);
 
             window.swapBuffers();
             window.pollEvents();
