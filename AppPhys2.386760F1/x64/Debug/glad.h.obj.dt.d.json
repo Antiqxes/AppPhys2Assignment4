@@ -1,0 +1,12 @@
+{
+    "Version": "1.2",
+    "Data": {
+        "Source": "d:\\iacademy\\emc 21\\appphys2\\vsprojects\\assignment4\\include\\glad\\glad.h",
+        "ProvidedModule": "",
+        "Includes": [
+            "d:\\iacademy\\emc 21\\appphys2\\vsprojects\\assignment4\\include\\khr\\khrplatform.h"
+        ],
+        "ImportedModules": [],
+        "ImportedHeaderUnits": []
+    }
+}
