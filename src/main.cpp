@@ -19,12 +19,14 @@
 #include "core/glfw_context.h"
 #include "core/input.h"
 #include "core/window.h"
-#include "draw.h"
+#include "graphics/Renderer.h"
 #include "physics/PhysicsConstants.h"
 #include "graphics/Camera.h"
 
+using namespace game;
+
 namespace {
-	using namespace game;
+	
 
     struct Magnet {
         b2Body* body = nullptr;
@@ -162,21 +164,21 @@ namespace {
         }
     }
 
-    void drawParticles(const std::vector<Particle>& particles, const game::Camera& camera) {
+    void drawParticles(const std::vector<Particle>& particles, const game::Camera& camera, const gfx::Renderer& renderer) {
         for (const Particle& p : particles) {
             float lifeRatio = std::clamp(p.life / p.maxLife, 0.0f, 1.0f);
             // Shrink slightly as the silt disperses
             float currentSize = p.sizePx * (0.4f + 0.6f * lifeRatio);
 
             // Warm sandy silt color
-            gfx::drawBox(camera.metersToPixelsX(p.pos.x), camera.metersToPixelsY(p.pos.y),
+            renderer.drawBox(camera.metersToPixelsX(p.pos.x), camera.metersToPixelsY(p.pos.y),
                 currentSize, currentSize, 0.0f, 0.86f, 0.76f, 0.50f);
         }
     }
 
-    void drawBoxBody(const b2Body* body, float halfWidth, float halfHeight, float r, float g, float b, const game::Camera& camera) {
+    void drawBoxBody(const b2Body* body, float halfWidth, float halfHeight, float r, float g, float b, const game::Camera& camera, const gfx::Renderer& renderer) {
         b2Vec2 position = body->GetPosition();
-        gfx::drawBox(camera.metersToPixelsX(position.x), camera.metersToPixelsY(position.y),
+        renderer.drawBox(camera.metersToPixelsX(position.x), camera.metersToPixelsY(position.y),
             halfWidth * 2.0f * kPixelsPerMeter, halfHeight * 2.0f * kPixelsPerMeter,
             -body->GetAngle(), r, g, b);
     }
@@ -222,55 +224,51 @@ namespace {
         return rock;
     }
 
-    void drawRocks(const std::vector<RockBox>& rocks, const game::Camera& camera) {
+    void drawRocks(const std::vector<RockBox>& rocks, const game::Camera& camera, const gfx::Renderer& renderer) {
         for (const RockBox& rock : rocks) {
-            drawBoxBody(rock.body, rock.halfWidth, rock.halfHeight, rock.r, rock.g, rock.b, camera);
+            drawBoxBody(rock.body, rock.halfWidth, rock.halfHeight, rock.r, rock.g, rock.b, camera, renderer);
         }
     }
 
     // A line is a thin box laid between two points.
-    void drawLine(b2Vec2 start, b2Vec2 end, float r, float g, float b, const game::Camera& camera) {
-        float x1 = camera.metersToPixelsX(start.x);
-        float y1 = camera.metersToPixelsY(start.y);
-        float x2 = camera.metersToPixelsX(end.x);
-        float y2 = camera.metersToPixelsY(end.y);
-        float dx = x2 - x1;
-        float dy = y2 - y1;
-        gfx::drawBox((x1 + x2) * 0.5f, (y1 + y2) * 0.5f, std::sqrt(dx * dx + dy * dy) + kLineThickness,
-            kLineThickness, std::atan2(dy, dx), r, g, b);
+    void drawLine(b2Vec2 start, b2Vec2 end, float r, float g, float b,
+        const game::Camera& camera,
+        const gfx::Renderer& renderer) {
+        renderer.drawLinePx(
+            camera.metersToPixelsX(start.x),
+            camera.metersToPixelsY(start.y),
+            camera.metersToPixelsX(end.x),
+            camera.metersToPixelsY(end.y),
+            kLineThickness, r, g, b
+        );
     }
 
-    void drawCircle(b2Vec2 center, float radius, float r, float g, float b, const game::Camera& camera) {
-        float cx = camera.metersToPixelsX(center.x);
-        float cy = camera.metersToPixelsY(center.y);
-        float diameterPx = radius * 2.0f * kPixelsPerMeter;
-
-        // Number of overlapping diameter slices (12 slices = smooth filled circle)
-        constexpr int kSliceCount = 12;
-        float sliceThicknessPx = (kPi * diameterPx) / (2.0f * kSliceCount) + 1.0f;
-
-        for (int i = 0; i < kSliceCount; ++i) {
-            float angle = (kPi * static_cast<float>(i)) / static_cast<float>(kSliceCount);
-            gfx::drawBox(cx, cy, diameterPx, sliceThicknessPx, angle, r, g, b);
-        }
+    void drawCircle(b2Vec2 center, float radius, float r, float g, float b,
+        const game::Camera& camera, const gfx::Renderer& renderer) {
+        renderer.drawCirclePx(
+            camera.metersToPixelsX(center.x),
+            camera.metersToPixelsY(center.y),
+            radius * kPixelsPerMeter,
+            r, g, b
+        );
     }
 
-    void drawFishingLine(const FishingLine& line, const game::Camera& camera) {
+    void drawFishingLine(const FishingLine& line, const game::Camera& camera, const gfx::Renderer& renderer) {
         if (line.segments.empty() || !line.anchor) return;
 
         b2Vec2 prevPos = line.anchor->GetPosition();
         for (const b2Body* seg : line.segments) {
             b2Vec2 currPos = seg->GetPosition();
-            drawLine(prevPos, currPos, 0.85f, 0.9f, 0.95f, camera);
+            drawLine(prevPos, currPos, 0.85f, 0.9f, 0.95f, camera, renderer);
             prevPos = currPos;
         }
 
         if (line.attachedBody) {
-            drawLine(prevPos, line.attachedBody->GetPosition(), 0.85f, 0.9f, 0.95f, camera);
+            drawLine(prevPos, line.attachedBody->GetPosition(), 0.85f, 0.9f, 0.95f, camera, renderer);
         }
     }
 
-    void drawSandBed(const SandBed& bed, const game::Camera& camera) {
+    void drawSandBed(const SandBed& bed, const game::Camera& camera, const gfx::Renderer& renderer  ) {
         if (bed.nodes.size() < 2) return;
 
         float bottomPxY = camera.metersToPixelsY(bed.floorY - 0.5f);
@@ -292,7 +290,7 @@ namespace {
             float clampedWidthPx = std::max(0.0f, colRightPx - colLeftPx) + 0.5f;
             float clampedCenterPxX = (colLeftPx + colRightPx) * 0.5f;
 
-            gfx::drawBox(clampedCenterPxX, centerPxY, clampedWidthPx, heightPx,
+            renderer.drawBox(clampedCenterPxX, centerPxY, clampedWidthPx, heightPx,
                 0.0f, 0.76f, 0.65f, 0.42f);
         }
 
@@ -304,7 +302,7 @@ namespace {
         float coreHeight = coreTopY - coreBottomY;
         float rockCenterX = (bed.startX + bed.endX) * 0.5f;
 
-        gfx::drawBox(camera.metersToPixelsX(rockCenterX), camera.metersToPixelsY(coreCenterY),
+        renderer.drawBox(camera.metersToPixelsX(rockCenterX), camera.metersToPixelsY(coreCenterY),
             shelfWidth * kPixelsPerMeter, coreHeight * kPixelsPerMeter, 0.0f, 0.28f, 0.30f, 0.35f);
 
         // 3. Draw top sand crust line flush with the left and right edges
@@ -315,7 +313,7 @@ namespace {
             if (i + 1 == bed.nodes.size() - 1) p2.x = bed.endX;
             p1.y += kSandNodeRadius;
             p2.y += kSandNodeRadius;
-            drawLine(p1, p2, 0.88f, 0.78f, 0.52f, camera);
+            drawLine(p1, p2, 0.88f, 0.78f, 0.52f, camera, renderer);
         }
     }
 
@@ -479,7 +477,7 @@ namespace {
         }
     };
 
-    void drawMagnetCone(const Magnet& magnet, bool active, const game::Camera& camera) {
+    void drawMagnetCone(const Magnet& magnet, bool active, const game::Camera& camera, const gfx::Renderer& renderer) {
         b2Vec2 origin = magnet.body->GetPosition();
         float baseAngle = std::atan2(magnet.aimDir.y, magnet.aimDir.x);
         float leftAngle = baseAngle + kMagnetConeHalfAngleRad;
@@ -507,14 +505,14 @@ namespace {
                     origin.y + shockRadius * std::sin(a1));
                 b2Vec2 p2(origin.x + shockRadius * std::cos(a2),
                     origin.y + shockRadius * std::sin(a2));
-                drawLine(p1, p2, r, g, b, camera);
+                drawLine(p1, p2, r, g, b, camera, renderer);
             }
         }
 
         // 2. Idle aim indicator when not pulling
         if (!active) {
             if (magnet.repelPulseTimer <= 0.0f) {
-                drawLine(origin, origin + 1.0f * magnet.aimDir, 0.35f, 0.65f, 0.90f, camera);
+                drawLine(origin, origin + 1.0f * magnet.aimDir, 0.35f, 0.65f, 0.90f, camera, renderer);
             }
             return;
         }
@@ -524,8 +522,8 @@ namespace {
             origin.y + kMagnetPullRadius * std::sin(leftAngle));
         b2Vec2 rightEnd(origin.x + kMagnetPullRadius * std::cos(rightAngle),
             origin.y + kMagnetPullRadius * std::sin(rightAngle));
-        drawLine(origin, leftEnd, 0.15f, 0.40f, 0.65f, camera);
-        drawLine(origin, rightEnd, 0.15f, 0.40f, 0.65f, camera);
+        drawLine(origin, leftEnd, 0.15f, 0.40f, 0.65f, camera, renderer);
+        drawLine(origin, rightEnd, 0.15f, 0.40f, 0.65f, camera, renderer);
 
         // 4. Inward pulsing blue pull waves
         constexpr int kWaveCount = 4;
@@ -551,7 +549,7 @@ namespace {
                     origin.y + waveRadius * std::sin(a1));
                 b2Vec2 p2(origin.x + waveRadius * std::cos(a2),
                     origin.y + waveRadius * std::sin(a2));
-                drawLine(p1, p2, r, g, b, camera);
+                drawLine(p1, p2, r, g, b, camera, renderer);
             }
         }
     }
@@ -1015,7 +1013,7 @@ namespace {
     }
 
 
-    void drawCheckpoint(const Checkpoint& cp, const game::Camera& camera) {
+    void drawCheckpoint(const Checkpoint& cp, const game::Camera& camera, const gfx::Renderer& renderer) {
         bool readyToUnlock = (!cp.unlocked && cp.depositedCount >= kCheckpointRequiredTrash);
 
         float r = cp.unlocked ? 0.2f : (readyToUnlock ? 0.2f : 0.95f);
@@ -1028,15 +1026,15 @@ namespace {
         b2Vec2 bl(cp.pos.x - kCheckpointHalfWidth, cp.pos.y - kCheckpointHalfHeight);
 
         // Draw deposit zone outline
-        drawLine(tl, tr, r, g, b, camera);
-        drawLine(tr, br, r, g, b, camera);
-        drawLine(br, bl, r, g, b, camera);
-        drawLine(bl, tl, r, g, b, camera);
+        drawLine(tl, tr, r, g, b, camera, renderer);
+        drawLine(tr, br, r, g, b, camera, renderer);
+        drawLine(br, bl, r, g, b, camera, renderer);
+        drawLine(bl, tl, r, g, b, camera, renderer);
 
         // Draw center docking ring when 5 trash are submitted
         if (readyToUnlock) {
-            drawCircle(cp.pos, kCheckpointCenterRadius, 0.2f, 0.9f, 1.0f, camera);
-            drawCircle(cp.pos, 0.1f, 0.2f, 0.9f, 1.0f, camera); // Optional bullseye dot in center
+            drawCircle(cp.pos, kCheckpointCenterRadius, 0.2f, 0.9f, 1.0f, camera, renderer);
+            drawCircle(cp.pos, 0.1f, 0.2f, 0.9f, 1.0f, camera, renderer); // Optional bullseye dot in center
         }
 
         // Draw 5 progress pips above the checkpoint
@@ -1047,15 +1045,15 @@ namespace {
         for (int i = 0; i < kCheckpointRequiredTrash; ++i) {
             b2Vec2 pipPos(startX + i * pipSpacing, pipY);
             if (i < cp.depositedCount) {
-                drawCircle(pipPos, 0.14f, 0.2f, 1.0f, 0.45f, camera); // Filled green pip
+                drawCircle(pipPos, 0.14f, 0.2f, 1.0f, 0.45f, camera, renderer); // Filled green pip
             }
             else {
-                drawCircle(pipPos, 0.14f, 0.45f, 0.45f, 0.5f, camera); // Empty gray pip
+                drawCircle(pipPos, 0.14f, 0.45f, 0.45f, 0.5f, camera, renderer); // Empty gray pip
             }
         }
     }
 
-    void drawOffscreenAnchorIndicator(const std::vector<FishingLine>& fishingLines, const game::Camera& camera  ) {
+    void drawOffscreenAnchorIndicator(const std::vector<FishingLine>& fishingLines, const game::Camera& camera, const gfx::Renderer& renderer) {
         if (fishingLines.empty() || fishingLines.back().anchor == nullptr) return;
 
         b2Vec2 anchorPos = fishingLines.back().anchor->GetPosition();
@@ -1073,7 +1071,7 @@ namespace {
         float clampedPy = std::clamp(py, marginPx, static_cast<float>(kWindowHeight) - marginPx);
 
         b2Vec2 indicatorWorld(camera.pixelsToMetersX(clampedPx), camera.pixelsToMetersY(clampedPy));
-        drawCircle(indicatorWorld, 0.25f, 1.0f, 0.85f, 0.3f, camera); // Gold buoy indicator at screen edge
+        drawCircle(indicatorWorld, 0.25f, 1.0f, 0.85f, 0.3f, camera, renderer); // Gold buoy indicator at screen edge
     }
 
     struct CurrentParticle {
@@ -1166,7 +1164,7 @@ namespace {
     }
 
 
-    void drawCurrentZones(const std::vector<CurrentZone>& zones, const game::Camera& camera ) {
+    void drawCurrentZones(const std::vector<CurrentZone>& zones, const game::Camera& camera, const gfx::Renderer& renderer) {
         for (const CurrentZone& zone : zones) {
             float dirSign = zone.counterClockwise ? 1.0f : -1.0f;
             float avgRadius = 0.5f * (zone.radiusX + zone.radiusY);
@@ -1187,7 +1185,7 @@ namespace {
                 float r = 0.45f * p.alpha;
                 float g = 0.80f * p.alpha;
                 float b = 0.95f * p.alpha;
-                drawLine(tailPos, headPos, r, g, b, camera);
+                drawLine(tailPos, headPos, r, g, b, camera, renderer);
             }
         }
     }
@@ -1263,7 +1261,7 @@ namespace {
     }
 
 
-    void updateSceneLighting(const Magnet& magnet, const Checkpoint& cavesCheckpoint, const std::vector<b2Body*>& balls, bool magnetPulling, const game::Camera& camera) {
+    void updateSceneLighting(const Magnet& magnet, const Checkpoint& cavesCheckpoint, const std::vector<b2Body*>& balls, bool magnetPulling, const game::Camera& camera, const gfx::Renderer& renderer) {
         // 1. Depth-based ambient light: bright in Shallows (y >= 0), dark in Caves & Depths
         float depthRatio = std::clamp(-camera.position().y / (-kCameraMinY), 0.0f, 1.0f);
         float ambientR = 0.85f - 0.72f * depthRatio; // 0.85 in Shallows -> 0.13 in Depths
@@ -1333,7 +1331,7 @@ namespace {
             }
         }
 
-        gfx::setLighting(ambientR, ambientG, ambientB, lights);
+        renderer.setLighting(ambientR, ambientG, ambientB, lights);
     }
 
     class ShadowRayCallback : public b2RayCastCallback {
@@ -1444,7 +1442,7 @@ int main() {
         glfwWindowHint(GLFW_RESIZABLE, GLFW_FALSE);
         glfwWindowHint(GLFW_STENCIL_BITS, 8);
         gfx::Window window({ .width = kWindowWidth, .height = kWindowHeight, .title = "Box2D" });
-        gfx::initDraw(kWindowWidth, kWindowHeight);
+        gfx::Renderer renderer(kWindowWidth, kWindowHeight);
 
         b2World world(b2Vec2(0.0f, -kGravity));
 
@@ -1516,38 +1514,38 @@ int main() {
                 accumulator -= kStepDt;
             }
 
-            updateSceneLighting(magnet, cavesCheckpoint, balls, input.pullActive, camera);  
+            updateSceneLighting(magnet, cavesCheckpoint, balls, input.pullActive, camera, renderer);  
             glClear(GL_COLOR_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
 
             // Helper lambda to draw all world geometry
             auto renderWorldGeometry = [&]() {
-                drawCurrentZones(currentZones, camera);
-                drawRocks(rocks, camera);
+                drawCurrentZones(currentZones, camera, renderer);
+                drawRocks(rocks, camera, renderer);
                 for (const SandBed& bed : sandBeds) {
-                    drawSandBed(bed, camera);
+                    drawSandBed(bed, camera, renderer);
                 }
-                drawParticles(particles, camera);
+                drawParticles(particles, camera, renderer);
 
                 for (const b2Body* ball : balls) {
                     auto* data = reinterpret_cast<BodyData*>(ball->GetUserData().pointer);
                     if (data && data->isMagnetic) {
-                        drawCircle(ball->GetPosition(), kBallRadius, 1.0f, 0.35f, 0.35f, camera);
+                        drawCircle(ball->GetPosition(), kBallRadius, 1.0f, 0.35f, 0.35f, camera, renderer);
                     }
                     else {
-                        drawCircle(ball->GetPosition(), kBallRadius, 0.6f, 0.6f, 0.65f, camera);
+                        drawCircle(ball->GetPosition(), kBallRadius, 0.6f, 0.6f, 0.65f, camera, renderer);
                     }
                 }
 
-                drawMagnetCone(magnet, input.pullActive, camera);
+                drawMagnetCone(magnet, input.pullActive, camera, renderer);
                 for (const FishingLine& line : fishingLines) {
-                    drawFishingLine(line, camera);
+                    drawFishingLine(line, camera, renderer);
                 }
                 if (!cavesCheckpoint.unlocked) {
-                    drawFishingLine(cavesCheckpoint.nextLine, camera);
+                    drawFishingLine(cavesCheckpoint.nextLine, camera, renderer);
                 }
-                drawCircle(magnet.body->GetPosition(), kMagnetRadius, 0.3f, 0.7f, 1.0f, camera);
-                drawCheckpoint(cavesCheckpoint, camera);
-                drawOffscreenAnchorIndicator(fishingLines, camera);
+                drawCircle(magnet.body->GetPosition(), kMagnetRadius, 0.3f, 0.7f, 1.0f, camera, renderer);
+                drawCheckpoint(cavesCheckpoint, camera, renderer);
+                drawOffscreenAnchorIndicator(fishingLines, camera, renderer);
                 };
 
             // PASS 1: Draw entire scene with ambient depth light only (shadowed baseline)
@@ -1556,7 +1554,7 @@ int main() {
             float ambG = 0.95f - 0.80f * depthRatio;
             float ambB = 1.00f - 0.78f * depthRatio;
             float shadowDim = 0.80f - 0.45f * depthRatio;
-            gfx::setLighting(ambR * shadowDim, ambG * shadowDim, ambB * shadowDim, {});
+            renderer.setLighting(ambR * shadowDim, ambG * shadowDim, ambB * shadowDim, {});
             renderWorldGeometry();
 
             // PASS 2: Write magnet's raycast visibility polygon into the Stencil Buffer
@@ -1567,7 +1565,7 @@ int main() {
 
             std::vector<float> visFan = buildVisibilityPolygonPixels(
                 world, magnet.body->GetPosition(), rocks, sandBeds, camera);
-            gfx::drawTriangleFan(visFan, 1.0f, 1.0f, 1.0f, 1.0f);
+            renderer.drawTriangleFan(visFan, 1.0f, 1.0f, 1.0f, 1.0f);
 
             // PASS 3: Re-render scene with full spotlight & quick radial fade into fog
             glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
@@ -1575,22 +1573,22 @@ int main() {
             glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
 
             b2Vec2 magWorld = magnet.body->GetPosition();
-            gfx::setFogFade(fogOfWarEnabled,
+            renderer.setFogFade(fogOfWarEnabled,
                 camera.metersToPixelsX(magWorld.x),
                 camera.metersToPixelsY(magWorld.y),
                 kInnerVisRadius * kPixelsPerMeter,
                 kMaxVisRadius * kPixelsPerMeter,
                 kFogR, kFogG, kFogB);
 
-            updateSceneLighting(magnet, cavesCheckpoint, balls, input.pullActive, camera);
+            updateSceneLighting(magnet, cavesCheckpoint, balls, input.pullActive, camera, renderer);
             renderWorldGeometry();
 
             // PASS 4: Fill everything outside the visibility polygon (stencil != 1) with matching fog
-            gfx::setFogFade(false, 0.0f, 0.0f, 0.0f, 0.0f, kFogR, kFogG, kFogB);
+            renderer.setFogFade(false, 0.0f, 0.0f, 0.0f, 0.0f, kFogR, kFogG, kFogB);
             if (fogOfWarEnabled) {
                 glStencilFunc(GL_NOTEQUAL, 1, 0xFF);
-                gfx::setLighting(1.0f, 1.0f, 1.0f, {});
-                gfx::drawBox(kWindowWidth * 0.5f, kWindowHeight * 0.5f,
+                renderer.setLighting(1.0f, 1.0f, 1.0f, {});
+                renderer.drawBox(kWindowWidth * 0.5f, kWindowHeight * 0.5f,
                     static_cast<float>(kWindowWidth), static_cast<float>(kWindowHeight),
                     0.0f, kFogR, kFogG, kFogB);
             }
@@ -1601,7 +1599,6 @@ int main() {
             window.pollEvents();
         }
 
-        gfx::shutdownDraw();
     }
     catch (const std::exception& e) {
         std::cerr << e.what() << '\n';

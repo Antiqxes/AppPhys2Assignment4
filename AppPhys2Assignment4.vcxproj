@@ -199,6 +199,7 @@
     <ClCompile Include="src\draw.cpp" />
     <ClCompile Include="src\glad.c" />
     <ClCompile Include="src\graphics\Camera.cpp" />
+    <ClCompile Include="src\graphics\Renderer.cpp" />
     <ClCompile Include="src\main.cpp" />
   </ItemGroup>
   <ItemGroup>
