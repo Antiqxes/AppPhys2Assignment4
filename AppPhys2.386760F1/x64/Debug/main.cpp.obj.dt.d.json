@@ -398,7 +398,9 @@
             "d:\\iacademy\\emc 21\\appphys2\\vsprojects\\assignment4\\src\\core\\window.h",
             "d:\\iacademy\\emc 21\\appphys2\\vsprojects\\assignment4\\src\\graphics\\renderer.h",
             "d:\\iacademy\\emc 21\\appphys2\\vsprojects\\assignment4\\src\\physics\\physicsconstants.h",
-            "d:\\iacademy\\emc 21\\appphys2\\vsprojects\\assignment4\\src\\graphics\\camera.h"
+            "d:\\iacademy\\emc 21\\appphys2\\vsprojects\\assignment4\\src\\graphics\\camera.h",
+            "d:\\iacademy\\emc 21\\appphys2\\vsprojects\\assignment4\\src\\entities\\particlesystem.h",
+            "d:\\iacademy\\emc 21\\appphys2\\vsprojects\\assignment4\\src\\physics\\contactlistener.h"
         ],
         "ImportedModules": [],
         "ImportedHeaderUnits": []

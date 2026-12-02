@@ -197,10 +197,12 @@
     <ClCompile Include="src\core\input.cpp" />
     <ClCompile Include="src\core\window.cpp" />
     <ClCompile Include="src\draw.cpp" />
+    <ClCompile Include="src\entities\ParticleSystem.cpp" />
     <ClCompile Include="src\glad.c" />
     <ClCompile Include="src\graphics\Camera.cpp" />
     <ClCompile Include="src\graphics\Renderer.cpp" />
     <ClCompile Include="src\main.cpp" />
+    <ClCompile Include="src\physics\ContactListener.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="include\box2d\b2_api.h" />
