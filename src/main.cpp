@@ -88,6 +88,7 @@ namespace {
     constexpr float kSandDampingRatio = 0.9f;     // Prevents trampoline bouncing
     constexpr float kSandRestoreStiffness = 12.0f; // Higher = levels out faster, Lower = lingers longer
     constexpr float kSandParticleMinImpulse = 0.8f; // Prevents resting balls from emitting dust
+    constexpr float kDefaultSandThickness = 1.5f; // Uniform thickness (meters) for standard sandbeds
 
     constexpr int kCheckpointRequiredTrash = 5;
     constexpr float kCheckpointHalfWidth = 1.2f;
@@ -914,12 +915,14 @@ namespace {
         walls->CreateFixture(&wallFix);
     }
 
-    SandBed createSandBed(b2World& world, float startX, float endX, float restY, float floorY) {
+    SandBed createSandBed(b2World& world, float startX, float endX, float restY,
+        float thickness = kDefaultSandThickness) {
         SandBed bed;
         bed.startX = startX;
         bed.endX = endX;
         bed.restY = restY;
-        bed.floorY = floorY;
+        // Since drawSandBed and coreBottomY use (floorY - 0.5f), this sets exact total thickness:
+        bed.floorY = (restY - thickness) + 0.5f;
 
         float width = endX - startX;
         float centerX = (startX + endX) * 0.5f;
@@ -931,7 +934,7 @@ namespace {
         containerDef.position.Set(0.0f, 0.0f);
         bed.container = world.CreateBody(&containerDef);
 
-        float coreBottomY = floorY - 0.5f;
+        float coreBottomY = bed.floorY - 0.5f;
         float coreTopY = restY - kSandNodeRadius * 0.5f;
         float coreCenterY = (coreBottomY + coreTopY) * 0.5f;
         float coreHalfHeight = (coreTopY - coreBottomY) * 0.5f;
@@ -976,7 +979,7 @@ namespace {
             b2PrismaticJointDef prismDef;
             prismDef.Initialize(bed.container, node, node->GetPosition(), b2Vec2(0.0f, 1.0f));
             prismDef.enableLimit = true;
-            prismDef.lowerTranslation = -(restY - (floorY + 0.5f + kSandNodeRadius));
+            prismDef.lowerTranslation = -(restY - (bed.floorY + 0.5f + kSandNodeRadius));
             prismDef.upperTranslation = 1.5f;
             world.CreateJoint(&prismDef);
         }
@@ -1345,56 +1348,62 @@ namespace {
             balls.push_back(createBall(world, b2Vec2(x, y), &bodyDataList.back()));
             };
 
-        // 1. Bottom Split Sand Bed around the Cave Entrance Checkpoint [29.55m .. 31.95m]
-        sandBeds.push_back(createSandBed(world, 0.0f, kCaveEntranceStartX, kSandRestY, kSandFloorY));
-        sandBeds.push_back(createSandBed(world, kCaveEntranceEndX, kWorldWidth, kSandRestY, kSandFloorY));
+        // 1. Tall Left Sand Plateau (custom thickness = 19.5m so it reaches all the way down to y = 0.0f)
+        sandBeds.push_back(createSandBed(world, 0.0f, 12.5f, 19.5f, 19.5f));
 
-        // 2. Elevated Sand Shelf (top-middle beige bar in your sketch)
-        sandBeds.push_back(createSandBed(world, 10.5f, 31.5f, 19.8f, 18.8f));
+        // 2. Bottom Split Sand Bed (uses standard thickness)
+        sandBeds.push_back(createSandBed(world, 12.5f, kCaveEntranceStartX, kSandRestY));
+        sandBeds.push_back(createSandBed(world, kCaveEntranceEndX, kWorldWidth, kSandRestY));
 
-        // 3. U-Shaped Rock Pocket in the Center (holds Trash #2)
-        float uCenterX = 17.8f;
-        float uBaseY = 11.2f;
-        rocks.push_back(createRockBox(world, uCenterX, uBaseY, 1.5f, 0.35f));         // Bottom of U
-        rocks.push_back(createRockBox(world, uCenterX - 1.15f, uBaseY + 1.15f, 0.35f, 0.9f)); // Left wall of U
-        rocks.push_back(createRockBox(world, uCenterX + 1.15f, uBaseY + 1.15f, 0.35f, 0.9f)); // Right wall of U
+        // 3. Top-Right Elevated Sand Shelf (uses standard thickness)
+        sandBeds.push_back(createSandBed(world, 19.5f, kWorldWidth, 19.5f));
 
-        // 4. Right Rock Ledge jutting out from the right wall (black horizontal bar in your sketch)
-        rocks.push_back(createRockBox(world, 32.0f, 10.2f, 5.5f, 0.45f));
+        // 4. Mid-Left Sand Shelf (uses standard thickness)
+        sandBeds.push_back(createSandBed(world, 12.5f, 24.0f, 13.0f));
 
-        // 5. Two Counter-Clockwise Swirling Current Loops (purple loops in your sketch)
-        // Left vertical oval vortex
-        currentZones.push_back(CurrentZone{
-            .center = b2Vec2(4.5f, 14.5f),
-            .radiusX = 2.6f,
-            .radiusY = 5.8f,
-            .flowSpeed = 3.5f,
-            .grip = 3.5f,
-            .counterClockwise = true
-            });
-        initCurrentZoneParticles(currentZones.back(), 32);
+        // 5. Lower-Middle Sand Shelf (uses standard thickness)
+        sandBeds.push_back(createSandBed(world, 15.0f, 22.0f, 8.0f));
 
-        // Central circular vortex surrounding the U-shaped rock pocket
-        currentZones.push_back(CurrentZone{
-            .center = b2Vec2(uCenterX, uBaseY + 1.1f),
-            .radiusX = 4.4f,
-            .radiusY = 3.8f,
-            .flowSpeed = 3.2f,
-            .grip = 3.0f,
-            .counterClockwise = true
-            });
-        initCurrentZoneParticles(currentZones.back(), 36);
+        // 6. Small Right Wall Sand Ledge (uses standard thickness)
+        sandBeds.push_back(createSandBed(world, 34.0f, kWorldWidth, 11.0f));
 
-        // 6. Place the 5 Magnetic Trash Pieces (Red circles in your sketch)
-        spawnTrash(4.2f, 4.0f, true);           // #1: Bottom-left sand bed below the vertical vortex
-        spawnTrash(uCenterX, uBaseY + 0.8f, true); // #2: Nested inside the U-shaped rock pocket
-        spawnTrash(21.5f, 20.5f, true);         // #3: Resting on top of the upper sand shelf
-        spawnTrash(32.5f, 11.2f, true);         // #4: Resting on top of the right rock ledge
-        spawnTrash(35.0f, 4.0f, true);          // #5: Tucked on the bottom-right sand bed under the ledge
+        // 7. Gray Rock Structures:
+        // L-shaped rock hook hanging under the Mid-Left Sand Shelf (holds Trash #4)
+        rocks.push_back(createRockBox(world, 18.2f, 11.0f, 0.65f, 1.0f));  // Vertical stem
+        rocks.push_back(createRockBox(world, 17.3f, 10.0f, 1.55f, 0.25f)); // Horizontal lip
 
-        // 7. Orange Checkpoint filling the chute gap at the bottom right
+        // Tall vertical gray rock pillar next to the lower sand shelf
+        rocks.push_back(createRockBox(world, 22.8f, 5.75f, 0.8f, 2.5f));
+
+        // 8. Four Alternating Vertical Current Loops above the Top-Right Sand Shelf
+        // Alternating Clockwise (false) and Counter-Clockwise (true) so adjacent edges flow together
+        constexpr float loopStartX = 22.8f;
+        constexpr float loopSpacingX = 3.3f;
+        constexpr float loopCenterY = 23.3f;
+        for (int i = 0; i < 4; ++i) {
+            bool ccw = (i % 2 == 1); // Loop 0: CW, Loop 1: CCW, Loop 2: CW, Loop 3: CCW
+            currentZones.push_back(CurrentZone{
+                .center = b2Vec2(loopStartX + i * loopSpacingX, loopCenterY),
+                .radiusX = 1.55f,
+                .radiusY = 3.5f,
+                .flowSpeed = 3.8f,
+                .grip = 3.8f,
+                .counterClockwise = ccw
+                });
+            initCurrentZoneParticles(currentZones.back(), 24);
+        }
+
+        // 9. Place the 5 Magnetic Trash Pieces matching your sketch:
+        spawnTrash(5.5f, 20.5f, true);   // #1: Atop the tall left sand plateau
+        spawnTrash(36.0f, 19.8f, true);  // #2: Past the 4 alternating currents on the upper-right shelf
+        spawnTrash(35.8f, 12.3f, true);  // #3: On the small right wall sand ledge
+        spawnTrash(16.4f, 8.8f, true);   // #4: Tucked inside the gray L-hook
+        spawnTrash(18.5f, 3.8f, true);   // #5: Tucked under the lower thin sand shelf
+
+        // 10. Checkpoint filling the bottom-right chute opening
         outCavesCheckpoint = createCheckpoint(world, b2Vec2(kCaveEntranceCenterX, kSandRestY));
     }
+
 
     void updateSceneLighting(const Magnet& magnet,
         const Checkpoint& cavesCheckpoint,
