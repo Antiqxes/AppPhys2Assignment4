@@ -1,0 +1,14 @@
+{
+    "version": 1,
+    "revision": 0,
+    "rules": [
+        {
+            "primary-output": "AppPhys2.386760F1\\x64\\Debug\\Camera.obj",
+            "outputs": [
+                "AppPhys2.386760F1\\x64\\Debug\\Camera.h.obj.dt.module.json",
+                "AppPhys2.386760F1\\x64\\Debug\\Camera.h.obj.dt.d.json"
+            ],
+            "requires": []
+        }
+    ]
+}

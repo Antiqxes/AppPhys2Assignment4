@@ -198,6 +198,7 @@
     <ClCompile Include="src\core\window.cpp" />
     <ClCompile Include="src\draw.cpp" />
     <ClCompile Include="src\glad.c" />
+    <ClCompile Include="src\graphics\Camera.cpp" />
     <ClCompile Include="src\main.cpp" />
   </ItemGroup>
   <ItemGroup>
@@ -258,6 +259,19 @@
     <ClInclude Include="src\core\input.h" />
     <ClInclude Include="src\core\window.h" />
     <ClInclude Include="src\draw.h" />
+    <ClInclude Include="src\entities\CheckPoint.h" />
+    <ClInclude Include="src\entities\CurrentZone.h" />
+    <ClInclude Include="src\entities\FishingLine.h" />
+    <ClInclude Include="src\entities\Magnet.h" />
+    <ClInclude Include="src\entities\ParticleSystem.h" />
+    <ClInclude Include="src\entities\SandBed.h" />
+    <ClInclude Include="src\graphics\Camera.h" />
+    <ClInclude Include="src\graphics\LightingSystem.h" />
+    <ClInclude Include="src\graphics\Renderer.h" />
+    <ClInclude Include="src\physics\ContactListener.h" />
+    <ClInclude Include="src\physics\PhysicsConstants.h" />
+    <ClInclude Include="src\world\GameWorld.h" />
+    <ClInclude Include="src\world\LevelBuilder.h" />
   </ItemGroup>
   <ItemGroup>
     <None Include="glfw3.dll" />
