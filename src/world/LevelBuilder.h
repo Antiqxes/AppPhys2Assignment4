@@ -18,21 +18,33 @@ namespace game {
         float r = 0.28f;
         float g = 0.30f;
         float b = 0.35f;
+        bool isDestructible = false;
+        bool destroyed = false;
     };
 
     class LevelBuilder {
     public:
         static void buildShallows(b2World& world,
-                                  std::vector<RockBox>& rocks,
+                                  std::deque<RockBox>& rocks,
                                   std::vector<SandBed>& sandBeds,
                                   std::vector<CurrentZone>& currentZones,
                                   std::deque<BodyData>& bodyDataList,
                                   std::vector<b2Body*>& balls,
-                                  Checkpoint& outCavesCheckpoint);
+                                  std::vector<Checkpoint>& checkpoints);
+
+        static void buildCaves(b2World& world,
+                               std::deque<RockBox>& rocks,
+                               std::vector<SandBed>& sandBeds,
+                               std::vector<CurrentZone>& currentZones,
+                               std::deque<BodyData>& bodyDataList,
+                               std::vector<b2Body*>& balls,
+                               std::vector<Checkpoint>& checkpoints);
 
     private:
-        static RockBox createRockBox(b2World& world, float centerX, float centerY,
-                                     float halfWidth, float halfHeight, float angleRad = 0.0f);
+        static void addRockBox(b2World& world, std::deque<RockBox>& rocks,
+                               float centerX, float centerY,
+                               float halfWidth, float halfHeight,
+                               float angleRad = 0.0f, bool isDestructible = false);
         static b2Body* createBall(b2World& world, b2Vec2 position, BodyData* data);
     };
 

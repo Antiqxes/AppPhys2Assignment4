@@ -18,6 +18,27 @@ namespace {
             return -1.0f;
         }
     };
+
+    // Raycast from magnet to a point on a breakable rock to find the true closest solid hit
+    class WallLineOfSightCallback : public b2RayCastCallback {
+    public:
+        explicit WallLineOfSightCallback(const b2Body* target) : targetBody(target) {}
+
+        const b2Body* targetBody = nullptr;
+        float closestFraction = 1.0f;
+        bool hitTargetFirst = false;
+
+        float ReportFixture(b2Fixture* fixture, const b2Vec2&, const b2Vec2&, float fraction) override {
+            if (fixture->IsSensor()) return -1.0f;
+            if (fixture->GetFilterData().categoryBits != game::kCategoryGround) return -1.0f;
+
+            if (fraction < closestFraction) {
+                closestFraction = fraction;
+                hitTargetFirst = (fixture->GetBody() == targetBody);
+            }
+            return fraction;
+        }
+    };
 }  // namespace
 
 namespace game {
@@ -30,7 +51,9 @@ namespace game {
         createShaftWalls();
 
         LevelBuilder::buildShallows(world_, rocks_, sandBeds_, currentZones_,
-                                    bodyDataList_, balls_, cavesCheckpoint_);
+                                    bodyDataList_, balls_, checkpoints_);
+        LevelBuilder::buildCaves(world_, rocks_, sandBeds_, currentZones_,
+                                 bodyDataList_, balls_, checkpoints_);
 
         b2Vec2 rodAnchorPos(kRodAnchorX, kRodAnchorY);
         magnet_ = std::make_unique<Magnet>(world_, rodAnchorPos, kCategoryBall);
@@ -51,6 +74,7 @@ namespace game {
         }
 
         world_.Step(dt, kVelocityIterations, kPositionIterations);
+        cleanupDestroyedRocks();
 
         b2Vec2 anchorPos = (!fishingLines_.empty() && fishingLines_.back().anchor() != nullptr)
                                ? fishingLines_.back().anchor()->GetPosition()
@@ -58,8 +82,21 @@ namespace game {
         camera_.update(magnet_->position(), anchorPos, dt);
 
         particles_.update(dt);
-        cavesCheckpoint_.update(world_, balls_, *magnet_, fishingLines_);
+        for (Checkpoint& cp : checkpoints_) {
+            cp.update(world_, balls_, *magnet_, fishingLines_);
+        }
         magnet_->syncFromBody();
+    }
+
+    void GameWorld::cleanupDestroyedRocks() {
+        for (RockBox& rock : rocks_) {
+            if (rock.destroyed && rock.body != nullptr) {
+                b2Vec2 pos = rock.body->GetPosition();
+                particles_.spawnRockShatter(pos, rock.halfWidth, rock.halfHeight);
+                world_.DestroyBody(rock.body);
+                rock.body = nullptr;
+            }
+        }
     }
 
     void GameWorld::render(const gfx::Renderer& renderer, bool pullActive, float timeSeconds) const {
@@ -97,7 +134,7 @@ namespace game {
         updateSceneLighting(renderer, pullActive);
         renderWorldGeometry(renderer, pullActive, timeSeconds);
 
-        // PASS 4: Fill area outside visibility polygon with solid fog
+        // PASS 4: Fill area outside visibility polygon with solid fog (blacking out unlit rock interiors)
         renderer.setFogFade(false, 0.0f, 0.0f, 0.0f, 0.0f, kFogR, kFogG, kFogB);
         if (fogOfWarEnabled_) {
             glStencilFunc(GL_NOTEQUAL, 1, 0xFF);
@@ -106,9 +143,156 @@ namespace game {
                              static_cast<float>(renderer.screenWidth()),
                              static_cast<float>(renderer.screenHeight()),
                              0.0f, kFogR, kFogG, kFogB);
+
+            // PASS 5: Draw ONLY the cracks of breakable walls that are BOTH within kMaxVisRadius
+            // AND have an unobstructed raycast line of sight (light never passes through solid rock!)
+            glStencilFunc(GL_ALWAYS, 1, 0xFF);
+            renderer.setFogFade(true, magPx.x, magPx.y,
+                                kInnerVisRadius * kPixelsPerMeter,
+                                kMaxVisRadius * kPixelsPerMeter,
+                                kFogR, kFogG, kFogB);
+            updateSceneLighting(renderer, pullActive);
+
+            b2Vec2 magWorld = magnet_->position();
+            for (const RockBox& rock : rocks_) {
+                if (!rock.isDestructible || rock.destroyed || rock.body == nullptr) continue;
+
+                b2Vec2 rockCenter = rock.body->GetPosition();
+                float dx = std::max(0.0f, std::abs(magWorld.x - rockCenter.x) - rock.halfWidth);
+                float dy = std::max(0.0f, std::abs(magWorld.y - rockCenter.y) - rock.halfHeight);
+                if (dx * dx + dy * dy > kMaxVisRadius * kMaxVisRadius) continue;
+
+                bool hasLineOfSight = false;
+                b2Vec2 sampleOffsets[5] = {
+                    { 0.0f, 0.0f },
+                    { -rock.halfWidth * 0.65f, -rock.halfHeight * 0.65f },
+                    {  rock.halfWidth * 0.65f, -rock.halfHeight * 0.65f },
+                    {  rock.halfWidth * 0.65f,  rock.halfHeight * 0.65f },
+                    { -rock.halfWidth * 0.65f,  rock.halfHeight * 0.65f }
+                };
+
+                for (const b2Vec2& offset : sampleOffsets) {
+                    b2Vec2 targetWorld = rock.body->GetWorldPoint(offset);
+                    b2Vec2 toTarget = targetWorld - magWorld;
+                    float distSq = toTarget.LengthSquared();
+                    if (distSq > kMaxVisRadius * kMaxVisRadius) continue;
+                    if (distSq < 0.0001f) {
+                        hasLineOfSight = true;
+                        break;
+                    }
+
+                    WallLineOfSightCallback losCallback(rock.body);
+                    world_.RayCast(&losCallback, magWorld, targetWorld);
+                    if (losCallback.hitTargetFirst) {
+                        hasLineOfSight = true;
+                        break;
+                    }
+                }
+
+                if (hasLineOfSight) {
+                    renderRockCracks(renderer, rock);
+                }
+            }
+            renderer.setFogFade(false, 0.0f, 0.0f, 0.0f, 0.0f, kFogR, kFogG, kFogB);
         }
 
         glDisable(GL_STENCIL_TEST);
+    }
+
+    void GameWorld::renderRockCracks(const gfx::Renderer& renderer, const RockBox& rock) const {
+        if (!rock.isDestructible) return;
+
+        b2Vec2 magWorld = magnet_->position();
+
+        // Match the exact water background color at the current camera depth
+        float depthRatio = std::clamp(-camera_.position().y / (-kCameraMinY), 0.0f, 1.0f);
+        float ambientR = 0.85f - 0.72f * depthRatio;
+        float ambientG = 0.92f - 0.76f * depthRatio;
+        float ambientB = 1.00f - 0.75f * depthRatio;
+        float bgR = 0.18f * ambientR;
+        float bgG = 0.32f * ambientG;
+        float bgB = 0.38f * ambientB;
+
+        auto toScreen = [&](float localX, float localY) {
+            return camera_.metersToPixels(rock.body->GetWorldPoint(b2Vec2(localX, localY)));
+        };
+
+        auto isSegmentVisible = [&](b2Vec2 localA, b2Vec2 localB) {
+            b2Vec2 midWorld = rock.body->GetWorldPoint(0.5f * (localA + localB));
+            b2Vec2 toMid = midWorld - magWorld;
+            float distSq = toMid.LengthSquared();
+            if (distSq > kMaxVisRadius * kMaxVisRadius) return false;
+            if (distSq < 0.0001f) return true;
+
+            WallLineOfSightCallback losCallback(rock.body);
+            world_.RayCast(&losCallback, magWorld, midWorld);
+            return losCallback.hitTargetFirst;
+        };
+
+        auto drawCrackBranch = [&](const std::vector<b2Vec2>& pts) {
+            for (size_t i = 0; i + 1 < pts.size(); ++i) {
+                if (!isSegmentVisible(pts[i], pts[i + 1])) continue;
+                b2Vec2 a = toScreen(pts[i].x, pts[i].y);
+                b2Vec2 b = toScreen(pts[i + 1].x, pts[i + 1].y);
+                renderer.drawLinePx(a.x, a.y, b.x, b.y, 3.0f, bgR, bgG, bgB);
+            }
+        };
+
+        float w = rock.halfWidth;
+        float h = rock.halfHeight;
+
+        if (h >= w) {
+            int tiers = std::max(2, static_cast<int>(std::round(h * 1.1f)));
+            for (int t = 0; t < tiers; ++t) {
+                float frac = -0.78f + (1.56f * static_cast<float>(t)) / static_cast<float>(std::max(1, tiers - 1));
+                float baseY = frac * h;
+                float dir = (t % 2 == 0) ? 1.0f : -1.0f;
+
+                drawCrackBranch({
+                    { -w * 0.95f * dir, baseY - 0.15f * dir },
+                    { -w * 0.30f * dir, baseY + 0.25f * dir },
+                    {  w * 0.25f * dir, baseY - 0.20f * dir },
+                    {  w * 0.95f * dir, baseY + 0.18f * dir }
+                });
+                drawCrackBranch({
+                    { -w * 0.30f * dir, baseY + 0.25f * dir },
+                    {  w * 0.05f * dir, baseY + 0.65f * dir },
+                    {  w * 0.55f * dir, baseY + 0.85f * dir }
+                });
+            }
+        } else {
+            int tiers = std::max(2, static_cast<int>(std::round(w * 1.1f)));
+            for (int t = 0; t < tiers; ++t) {
+                float frac = -0.78f + (1.56f * static_cast<float>(t)) / static_cast<float>(std::max(1, tiers - 1));
+                float baseX = frac * w;
+                float dir = (t % 2 == 0) ? 1.0f : -1.0f;
+
+                drawCrackBranch({
+                    { baseX - 0.15f * dir, -h * 0.95f * dir },
+                    { baseX + 0.25f * dir, -h * 0.30f * dir },
+                    { baseX - 0.20f * dir,  h * 0.25f * dir },
+                    { baseX + 0.18f * dir,  h * 0.95f * dir }
+                });
+                drawCrackBranch({
+                    { baseX + 0.25f * dir, -h * 0.30f * dir },
+                    { baseX + 0.65f * dir,  h * 0.05f * dir },
+                    { baseX + 0.85f * dir,  h * 0.55f * dir }
+                });
+            }
+        }
+    }
+
+    void GameWorld::renderRockBox(const gfx::Renderer& renderer, const RockBox& rock) const {
+        b2Vec2 centerWorld = rock.body->GetPosition();
+        float angle = rock.body->GetAngle();
+        b2Vec2 px = camera_.metersToPixels(centerWorld);
+
+        renderer.drawBox(px.x, px.y,
+                         rock.halfWidth * 2.0f * kPixelsPerMeter,
+                         rock.halfHeight * 2.0f * kPixelsPerMeter,
+                         -angle, rock.r, rock.g, rock.b);
+
+        renderRockCracks(renderer, rock);
     }
 
     void GameWorld::renderWorldGeometry(const gfx::Renderer& renderer, bool pullActive, float timeSeconds) const {
@@ -116,11 +300,8 @@ namespace game {
             zone.render(renderer, camera_);
         }
         for (const RockBox& rock : rocks_) {
-            b2Vec2 px = camera_.metersToPixels(rock.body->GetPosition());
-            renderer.drawBox(px.x, px.y,
-                             rock.halfWidth * 2.0f * kPixelsPerMeter,
-                             rock.halfHeight * 2.0f * kPixelsPerMeter,
-                             -rock.body->GetAngle(), rock.r, rock.g, rock.b);
+            if (rock.destroyed || rock.body == nullptr) continue;
+            renderRockBox(renderer, rock);
         }
         for (const SandBed& bed : sandBeds_) {
             bed.render(renderer, camera_);
@@ -140,12 +321,16 @@ namespace game {
         for (const FishingLine& line : fishingLines_) {
             line.render(renderer, camera_);
         }
-        if (!cavesCheckpoint_.unlocked()) {
-            cavesCheckpoint_.nextLine().render(renderer, camera_);
+        for (const Checkpoint& cp : checkpoints_) {
+            if (!cp.unlocked()) {
+                cp.nextLine().render(renderer, camera_);
+            }
         }
 
         magnet_->render(renderer, camera_, pullActive, timeSeconds);
-        cavesCheckpoint_.render(renderer, camera_);
+        for (const Checkpoint& cp : checkpoints_) {
+            cp.render(renderer, camera_);
+        }
         drawOffscreenAnchorIndicator(renderer);
     }
 
@@ -214,12 +399,15 @@ namespace game {
                            .r = 0.65f, .g = 0.92f, .b = 1.0f, .intensity = magnetPulling ? 1.35f : 0.85f,
                            .dirX = aim.x, .dirY = -aim.y, .coneCos = std::cos(beamHalfAngle) });
 
-        b2Vec2 cpPx = camera_.metersToPixels(cavesCheckpoint_.position());
-        lights.push_back({ .x = cpPx.x, .y = cpPx.y, .radius = 5.5f * kPixelsPerMeter,
-                           .r = cavesCheckpoint_.unlocked() ? 0.3f : 1.0f,
-                           .g = cavesCheckpoint_.unlocked() ? 1.0f : 0.75f,
-                           .b = cavesCheckpoint_.unlocked() ? 0.5f : 0.25f,
-                           .intensity = 0.95f, .coneCos = -1.0f });
+        for (const Checkpoint& cp : checkpoints_) {
+            if (lights.size() >= 16) break;
+            b2Vec2 cpPx = camera_.metersToPixels(cp.position());
+            lights.push_back({ .x = cpPx.x, .y = cpPx.y, .radius = 5.5f * kPixelsPerMeter,
+                               .r = cp.unlocked() ? 0.3f : 1.0f,
+                               .g = cp.unlocked() ? 1.0f : 0.75f,
+                               .b = cp.unlocked() ? 0.5f : 0.25f,
+                               .intensity = 0.95f, .coneCos = -1.0f });
+        }
 
         for (const b2Body* ball : balls_) {
             if (lights.size() >= 16) break;
@@ -247,12 +435,13 @@ namespace game {
         auto addCornerAngles = [&](b2Vec2 corner) {
             if ((corner - originWorld).LengthSquared() > (kMaxVisRadius + 1.0f) * (kMaxVisRadius + 1.0f)) return;
             float baseAngle = std::atan2(corner.y - originWorld.y, corner.x - originWorld.x);
-            angles.push_back(baseAngle - 0.0015f);
+            angles.push_back(baseAngle - 0.0001f);
             angles.push_back(baseAngle);
-            angles.push_back(baseAngle + 0.0015f);
+            angles.push_back(baseAngle + 0.0001f);
         };
 
         for (const RockBox& rock : rocks_) {
+            if (rock.destroyed || rock.body == nullptr) continue;
             b2Vec2 localCorners[4] = {
                 { -rock.halfWidth, -rock.halfHeight }, { rock.halfWidth, -rock.halfHeight },
                 {  rock.halfWidth,  rock.halfHeight }, { -rock.halfWidth, rock.halfHeight }

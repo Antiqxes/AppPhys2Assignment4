@@ -87,8 +87,8 @@ namespace game {
     constexpr float kCaveEntranceEndX = kCaveEntranceCenterX + kCheckpointHalfWidth;
 
     // Visibility & Fog of War
-    constexpr float kMaxVisRadius = 8.5f;
-    constexpr float kInnerVisRadius = 4.5f;
+    constexpr float kMaxVisRadius = 5.5f;
+    constexpr float kInnerVisRadius = 0.5f;
     constexpr float kFogR = 0.03f;
     constexpr float kFogG = 0.06f;
     constexpr float kFogB = 0.10f;

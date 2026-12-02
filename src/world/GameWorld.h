@@ -31,9 +31,12 @@ namespace game {
 
     private:
         void createShaftWalls();
+        void cleanupDestroyedRocks();
         void updateSceneLighting(const gfx::Renderer& renderer, bool magnetPulling) const;
         std::vector<float> buildVisibilityPolygonPixels() const;
         void renderWorldGeometry(const gfx::Renderer& renderer, bool pullActive, float timeSeconds) const;
+        void renderRockBox(const gfx::Renderer& renderer, const RockBox& rock) const;
+        void renderRockCracks(const gfx::Renderer& renderer, const RockBox& rock) const;
         void drawOffscreenAnchorIndicator(const gfx::Renderer& renderer) const;
 
         b2World world_;
@@ -42,13 +45,13 @@ namespace game {
         SandContactListener contactListener_;
 
         std::unique_ptr<Magnet> magnet_;
-        std::vector<RockBox> rocks_;
+        std::deque<RockBox> rocks_;
         std::vector<SandBed> sandBeds_;
         std::vector<CurrentZone> currentZones_;
         std::vector<FishingLine> fishingLines_;
         std::deque<BodyData> bodyDataList_;
         std::vector<b2Body*> balls_;
-        Checkpoint cavesCheckpoint_;
+        std::vector<Checkpoint> checkpoints_;
 
         bool fogOfWarEnabled_ = true;
     };

@@ -2,9 +2,9 @@
 
 #include <box2d/box2d.h>
 
-namespace game {
+#include "entities/ParticleSystem.h"
 
-    class ParticleSystem;
+namespace game {
 
     class SandContactListener : public b2ContactListener {
     public:

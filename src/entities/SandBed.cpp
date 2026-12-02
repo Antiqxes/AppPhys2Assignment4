@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cmath>
 
+#include "physics/PhysicsConstants.h"
+
 namespace game {
 
     SandBed::SandBed(b2World& world, float startX, float endX, float restY, float thickness)
@@ -146,22 +148,23 @@ namespace game {
             if (i + 1 == nodes_.size() - 1) p2.x = endX_;
             p1.y += kSandNodeRadius;
             p2.y += kSandNodeRadius;
-
-            b2Vec2 px1 = camera.metersToPixels(p1);
-            b2Vec2 px2 = camera.metersToPixels(p2);
-            renderer.drawLinePx(px1.x, px1.y, px2.x, px2.y, kLineThickness, 0.88f, 0.78f, 0.52f);
+            renderer.drawLinePx(camera.metersToPixelsX(p1.x), camera.metersToPixelsY(p1.y),
+                                camera.metersToPixelsX(p2.x), camera.metersToPixelsY(p2.y),
+                                kLineThickness, 0.88f, 0.78f, 0.52f);
         }
     }
 
     std::array<b2Vec2, 4> SandBed::getCoreCorners() const {
+        // Extend top corners to restY_ + kSandNodeRadius so raycast shadow corners meet flush
+        // with rock shelves stacked on top of or beside the sandbed (no 0.14m light-leak gap)
         float coreBottom = floorY_ - 0.5f;
-        float coreTop = restY_ - kSandNodeRadius * 0.5f;
-        return {{
+        float visualTop = restY_ + kSandNodeRadius;
+        return {
             b2Vec2(startX_, coreBottom),
             b2Vec2(endX_, coreBottom),
-            b2Vec2(endX_, coreTop),
-            b2Vec2(startX_, coreTop)
-        }};
+            b2Vec2(endX_, visualTop),
+            b2Vec2(startX_, visualTop)
+        };
     }
 
 }  // namespace game
