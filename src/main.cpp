@@ -24,6 +24,8 @@
 #include "graphics/Camera.h"
 #include "entities/ParticleSystem.h"
 #include "physics/ContactListener.h"
+#include "entities/CurrentZone.h"
+#include "entities/FishingLine.h"
 
 using namespace game;
 
@@ -40,16 +42,6 @@ namespace {
         bool wasDockPaused = false;
         float repelPulseTimer = 0.0f; // Counts down from kRepelPulseDuration when repelling
     };
-
-    struct FishingLine {
-        b2Body* anchor = nullptr;
-        std::vector<b2Body*> segments;
-        b2RevoluteJoint* tipJoint = nullptr;
-        b2Vec2 tipAnchorLocal{ 0.0f, 0.0f };
-        b2DistanceJoint* tensionJoint = nullptr;
-        b2Body* attachedBody = nullptr; // Tracks whether it's attached to the magnet or a checkpoint
-    };
-
 
     struct SandBed {
         b2Body* container = nullptr; // Static bottom support under this sand shelf
@@ -97,7 +89,6 @@ namespace {
         fixtureDef.friction = 0.6f;
         fixtureDef.filter.categoryBits = kCategoryGround;
         body->CreateFixture(&fixtureDef);
-
         return body;
     }
 
@@ -152,21 +143,6 @@ namespace {
             radius * kPixelsPerMeter,
             r, g, b
         );
-    }
-
-    void drawFishingLine(const FishingLine& line, const game::Camera& camera, const gfx::Renderer& renderer) {
-        if (line.segments.empty() || !line.anchor) return;
-
-        b2Vec2 prevPos = line.anchor->GetPosition();
-        for (const b2Body* seg : line.segments) {
-            b2Vec2 currPos = seg->GetPosition();
-            drawLine(prevPos, currPos, 0.85f, 0.9f, 0.95f, camera, renderer);
-            prevPos = currPos;
-        }
-
-        if (line.attachedBody) {
-            drawLine(prevPos, line.attachedBody->GetPosition(), 0.85f, 0.9f, 0.95f, camera, renderer);
-        }
     }
 
     void drawSandBed(const SandBed& bed, const game::Camera& camera, const gfx::Renderer& renderer  ) {
@@ -558,111 +534,6 @@ namespace {
         }
     }
 
-    void attachFishingLineTip(b2World& world, FishingLine& line, b2Body* targetBody, b2Vec2 anchorPos) {
-        if (line.segments.empty() || !targetBody) return;
-
-        b2Body* lastSeg = line.segments.back();
-
-        b2RevoluteJointDef tipRevDef;
-        tipRevDef.bodyA = lastSeg;
-        tipRevDef.bodyB = targetBody;
-        tipRevDef.localAnchorA = line.tipAnchorLocal;
-        tipRevDef.localAnchorB.Set(0.0f, 0.0f);
-        tipRevDef.collideConnected = false;
-        line.tipJoint = static_cast<b2RevoluteJoint*>(world.CreateJoint(&tipRevDef));
-
-        line.attachedBody = targetBody;
-    }
-
-    void detachFishingLineTip(b2World& world, FishingLine& line) {
-        if (line.tipJoint) {
-            world.DestroyJoint(line.tipJoint);
-            line.tipJoint = nullptr;
-        }
-        if (line.tensionJoint) {
-            world.DestroyJoint(line.tensionJoint);
-            line.tensionJoint = nullptr;
-        }
-        line.attachedBody = nullptr;
-    }
-
-    void setFishingLineFrozen(FishingLine& line, bool frozen) {
-        b2BodyType targetType = frozen ? b2_staticBody : b2_dynamicBody;
-        for (b2Body* seg : line.segments) {
-            seg->SetType(targetType);
-            if (!frozen) {
-                seg->SetAwake(true);
-            }
-        }
-    }
-
-    FishingLine createFishingLine(b2World& world, b2Vec2 anchorPos, b2Body* targetBody) {
-        FishingLine line;
-
-        b2BodyDef anchorDef;
-        anchorDef.position = anchorPos;
-        line.anchor = world.CreateBody(&anchorDef);
-
-        b2PolygonShape segShape;
-        segShape.SetAsBox(kLineSegmentHalfThick, kLineSegmentHalfLen);
-
-        b2FixtureDef segFixture;
-        segFixture.shape = &segShape;
-        segFixture.density = 0.5f;   // Heavy enough to resist magnet tension without stretching
-        segFixture.friction = 0.3f;  // Slight grip on rock corners
-        segFixture.filter.categoryBits = kCategoryLine;
-        segFixture.filter.maskBits = kCategoryGround | kCategorySand;
-
-        b2Body* prevBody = line.anchor;
-        b2Vec2 prevAnchorLocal(0.0f, 0.0f);
-
-        float segFullLen = kLineSegmentHalfLen * 2.0f;
-        float currentAngle = 0.0f;
-        b2Vec2 prevJointWorld = anchorPos;
-
-        for (int i = 0; i < kLineSegments; ++i) {
-            float coilRadius = 0.25f + (0.60f * static_cast<float>(i) / static_cast<float>(kLineSegments));
-            float dTheta = segFullLen / std::max(coilRadius, 0.25f);
-            currentAngle += dTheta;
-
-            b2Vec2 nextJointWorld(anchorPos.x + coilRadius * std::cos(currentAngle),
-                anchorPos.y + coilRadius * std::sin(currentAngle));
-
-            b2Vec2 segVec = nextJointWorld - prevJointWorld;
-            b2Vec2 segCenter = prevJointWorld + 0.5f * segVec;
-            float segAngle = std::atan2(segVec.y, segVec.x) + (kPi * 0.5f);
-
-            b2BodyDef segDef = makeUnderwaterBodyDef(segCenter, 0.05f);
-            segDef.bullet = true;        // Prevents segments from tunneling through rock corners
-            segDef.angle = segAngle;
-            segDef.linearDamping = 2.0f;
-
-            b2Body* segment = world.CreateBody(&segDef);
-            segment->CreateFixture(&segFixture);
-            line.segments.push_back(segment);
-
-            b2RevoluteJointDef revDef;
-            revDef.bodyA = prevBody;
-            revDef.bodyB = segment;
-            revDef.localAnchorA = prevAnchorLocal;
-            revDef.localAnchorB.Set(0.0f, kLineSegmentHalfLen);
-            revDef.collideConnected = false;
-            world.CreateJoint(&revDef);
-
-            prevBody = segment;
-            prevAnchorLocal.Set(0.0f, -kLineSegmentHalfLen);
-            prevJointWorld = nextJointWorld;
-        }
-
-        line.tipAnchorLocal = prevAnchorLocal;
-
-        if (targetBody != nullptr) {
-            attachFishingLineTip(world, line, targetBody, anchorPos);
-        }
-
-        return line;
-    }
-
     void createWorldShaftWalls(b2World& world) {
         b2BodyDef wallBodyDef;
         wallBodyDef.position.Set(0.0f, 0.0f);
@@ -817,26 +688,10 @@ namespace {
         cp.sensorBody->CreateFixture(&fixtureDef);
 
         // Pre-spawn frozen line coiled at the checkpoint center
-        cp.nextLine = createFishingLine(world, zonePos, nullptr);
-        setFishingLineFrozen(cp.nextLine, true);
+        cp.nextLine = FishingLine(world, zonePos, nullptr);
+        cp.nextLine.setFrozen(true);
 
         return cp;
-    }
-
-    void destroyFishingLine(b2World& world, FishingLine& line) {
-        if (line.tensionJoint) {
-            world.DestroyJoint(line.tensionJoint);
-            line.tensionJoint = nullptr;
-        }
-        for (b2Body* seg : line.segments) {
-            world.DestroyBody(seg); // Destroying segment bodies automatically destroys their RevoluteJoints
-        }
-        line.segments.clear();
-
-        if (line.anchor) {
-            world.DestroyBody(line.anchor);
-            line.anchor = nullptr;
-        }
     }
 
     void updateCheckpoint(b2World& world, Checkpoint& cp, std::vector<b2Body*>& balls,
@@ -895,12 +750,12 @@ namespace {
 
                 // 1. Detach old line from magnet and attach its tip to the checkpoint
                 FishingLine& currentLine = fishingLines.back();
-                detachFishingLineTip(world, currentLine);
-                attachFishingLineTip(world, currentLine, cp.sensorBody, currentLine.anchor->GetPosition());
+                currentLine.detachTip(world);
+                currentLine.attachTip(world, cp.sensorBody);
 
                 // 2. Unfreeze checkpoint's waiting line, attach it to the magnet, and add to vector
-                setFishingLineFrozen(cp.nextLine, false);
-                attachFishingLineTip(world, cp.nextLine, magnet.body, cp.pos);
+                cp.nextLine.setFrozen(false);
+                cp.nextLine.attachTip(world, magnet.body);
                 fishingLines.push_back(std::move(cp.nextLine));
             }
             else if (insideSensor && distToCenter > 0.001f) {
@@ -955,9 +810,9 @@ namespace {
     }
 
     void drawOffscreenAnchorIndicator(const std::vector<FishingLine>& fishingLines, const game::Camera& camera, const gfx::Renderer& renderer) {
-        if (fishingLines.empty() || fishingLines.back().anchor == nullptr) return;
+        if (fishingLines.empty() || fishingLines.back().anchor() == nullptr) return;
 
-        b2Vec2 anchorPos = fishingLines.back().anchor->GetPosition();
+        b2Vec2 anchorPos = fishingLines.back().anchor()->GetPosition();
         float px = camera.metersToPixelsX(anchorPos.x);
         float py = camera.metersToPixelsY(anchorPos.y);
 
@@ -974,131 +829,6 @@ namespace {
         b2Vec2 indicatorWorld(camera.pixelsToMetersX(clampedPx), camera.pixelsToMetersY(clampedPy));
         drawCircle(indicatorWorld, 0.25f, 1.0f, 0.85f, 0.3f, camera, renderer); // Gold buoy indicator at screen edge
     }
-
-    struct CurrentParticle {
-        float theta = 0.0f;       // Angle around the ellipse (radians)
-        float trackScale = 0.75f; // Radial band inside the loop (0.55 to 0.95)
-        float alpha = 0.7f;       // Brightness variation
-    };
-
-    struct CurrentZone {
-        b2Vec2 center{ 0.0f, 0.0f };
-        float radiusX = 3.0f;
-        float radiusY = 3.0f;
-        float flowSpeed = 3.5f;   // Target drift speed along the loop (m/s)
-        float grip = 3.5f;        // How smoothly the stream guides objects into the track
-        bool counterClockwise = true;
-        std::vector<CurrentParticle> streamParticles;
-    };
-
-    //Temporary to help current particles
-    float randomRange(float minVal, float maxVal) {
-        static std::mt19937 rng(42);
-        std::uniform_real_distribution<float> dist(minVal, maxVal);
-        return dist(rng);
-    }
-
-    void initCurrentZoneParticles(CurrentZone& zone, int count = 28) {
-        zone.streamParticles.clear();
-        zone.streamParticles.reserve(count);
-        for (int i = 0; i < count; ++i) {
-            CurrentParticle p;
-            p.theta = (2.0f * kPi * static_cast<float>(i)) / static_cast<float>(count) + randomRange(-0.1f, 0.1f);
-            p.trackScale = randomRange(0.55f, 0.95f);
-            p.alpha = randomRange(0.45f, 0.95f);
-            zone.streamParticles.push_back(p);
-        }
-    }
-
-    void applyCurrentToBody(b2Body* body, const CurrentZone& zone, float dt) {
-        if (!body || body->GetType() != b2_dynamicBody) return;
-
-        b2Vec2 rel = body->GetPosition() - zone.center;
-        float nx = rel.x / zone.radiusX;
-        float ny = rel.y / zone.radiusY;
-        float normDist = std::sqrt(nx * nx + ny * ny);
-
-        // Outside the outer boundary or dead-center
-        if (normDist > 1.0f || normDist < 0.001f) return;
-
-        // 1. Tangent direction along the ellipse loop
-        b2Vec2 tangent(-ny * zone.radiusX, nx * zone.radiusY);
-        if (!zone.counterClockwise) {
-            tangent = -tangent;
-        }
-        tangent.Normalize();
-
-        // 2. Radial correction toward the main current track (75% of outer radius)
-        // Pushes inward if near the outer edge, pushes outward if near the center
-        b2Vec2 radialOut(nx / zone.radiusX, ny / zone.radiusY);
-        radialOut.Normalize();
-        float trackOffset = normDist - 0.75f; // Positive = too far out, Negative = too far in
-        b2Vec2 radialCorrection = -std::clamp(trackOffset * 2.0f, -0.6f, 0.6f) * radialOut;
-
-        // 3. Desired stream velocity along the loop
-        b2Vec2 desiredFlowVel = zone.flowSpeed * (tangent + radialCorrection);
-
-        // 4. Gently steer current velocity toward desiredFlowVel (never flings)
-        b2Vec2 currentVel = body->GetLinearVelocity();
-        float blend = 1.0f - std::exp(-zone.grip * dt);
-        b2Vec2 newVel = currentVel + blend * (desiredFlowVel - currentVel);
-        body->SetLinearVelocity(newVel);
-    }
-
-
-    void updateCurrentZones(std::vector<CurrentZone>& zones,
-        Magnet& magnet,
-        const std::vector<b2Body*>& balls,
-        float dt) {
-        for (CurrentZone& zone : zones) {
-            // 1. Steer physical bodies
-            applyCurrentToBody(magnet.body, zone, dt);
-            for (b2Body* ball : balls) {
-                applyCurrentToBody(ball, zone, dt);
-            }
-
-            // 2. Advance visual stream particles along the elliptical path
-            float avgRadius = 0.5f * (zone.radiusX + zone.radiusY);
-            float angularSpeed = zone.flowSpeed / std::max(avgRadius, 0.5f);
-            float dirSign = zone.counterClockwise ? 1.0f : -1.0f;
-
-            for (CurrentParticle& p : zone.streamParticles) {
-                p.theta += dirSign * angularSpeed * dt;
-                if (p.theta > 2.0f * kPi) p.theta -= 2.0f * kPi;
-                if (p.theta < 0.0f) p.theta += 2.0f * kPi;
-            }
-        }
-        magnet.vel = magnet.body->GetLinearVelocity();
-    }
-
-
-    void drawCurrentZones(const std::vector<CurrentZone>& zones, const game::Camera& camera, const gfx::Renderer& renderer) {
-        for (const CurrentZone& zone : zones) {
-            float dirSign = zone.counterClockwise ? 1.0f : -1.0f;
-            float avgRadius = 0.5f * (zone.radiusX + zone.radiusY);
-            // Streak angular length proportional to flowSpeed (~0.45m long streaks)
-            float streakArc = (0.45f / std::max(avgRadius, 0.5f)) * dirSign;
-
-            for (const CurrentParticle& p : zone.streamParticles) {
-                float rx = zone.radiusX * p.trackScale;
-                float ry = zone.radiusY * p.trackScale;
-
-                float tailTheta = p.theta - streakArc;
-                b2Vec2 tailPos(zone.center.x + rx * std::cos(tailTheta),
-                    zone.center.y + ry * std::sin(tailTheta));
-                b2Vec2 headPos(zone.center.x + rx * std::cos(p.theta),
-                    zone.center.y + ry * std::sin(p.theta));
-
-                // Cool aerated underwater stream color (soft cyan-blue)
-                float r = 0.45f * p.alpha;
-                float g = 0.80f * p.alpha;
-                float b = 0.95f * p.alpha;
-                drawLine(tailPos, headPos, r, g, b, camera, renderer);
-            }
-        }
-    }
-
-
 
     void buildShallowsLevel(b2World& world,
         std::vector<RockBox>& rocks,
@@ -1146,15 +876,15 @@ namespace {
         constexpr float loopCenterY = 23.3f;
         for (int i = 0; i < 4; ++i) {
             bool ccw = (i % 2 == 1); // Loop 0: CW, Loop 1: CCW, Loop 2: CW, Loop 3: CCW
-            currentZones.push_back(CurrentZone{
-                .center = b2Vec2(loopStartX + i * loopSpacingX, loopCenterY),
-                .radiusX = 1.55f,
-                .radiusY = 3.5f,
-                .flowSpeed = 3.8f,
-                .grip = 3.8f,
-                .counterClockwise = ccw
-                });
-            initCurrentZoneParticles(currentZones.back(), 24);
+            currentZones.emplace_back(
+                b2Vec2(loopStartX + i * loopSpacingX, loopCenterY),
+                1.55f,  // radiusX
+                3.5f,   // radiusY
+                3.8f,   // flowSpeed
+                3.8f,   // grip
+                ccw,    // counterClockwise
+                24      // particleCount
+            );
         }
 
         // 9. Place the 5 Magnetic Trash Pieces matching your sketch:
@@ -1383,7 +1113,7 @@ int main() {
         magnet.body->SetLinearVelocity(plungeVelocity);
 
         std::vector<FishingLine> fishingLines;
-        fishingLines.push_back(createFishingLine(world, rodAnchorPos, magnet.body));
+        fishingLines.emplace_back(world, rodAnchorPos, magnet.body);
 
 
         glClearColor(0.2f, 0.3f, 0.3f, 1.0f);
@@ -1408,10 +1138,12 @@ int main() {
                 for (SandBed& bed : sandBeds) {
                     updateSandBed(bed);
                 }
-                updateCurrentZones(currentZones, magnet, balls, kStepDt);
+                for (auto& zone : currentZones) {
+                    zone.update(magnet, balls, kStepDt);
+                }
                 world.Step(kStepDt, kVelocityIterations, kPositionIterations);
-                b2Vec2 anchorPos = (!fishingLines.empty() && fishingLines.back().anchor != nullptr)
-                    ? fishingLines.back().anchor->GetPosition()
+                b2Vec2 anchorPos = (!fishingLines.empty() && fishingLines.back().anchor() != nullptr)
+                    ? fishingLines.back().anchor()->GetPosition()
                     : magnet.body->GetPosition();
                 camera.update(magnet.body->GetPosition(), anchorPos, kStepDt);
 
@@ -1427,7 +1159,9 @@ int main() {
 
             // Helper lambda to draw all world geometry
             auto renderWorldGeometry = [&]() {
-                drawCurrentZones(currentZones, camera, renderer);
+                for (const auto& zone : currentZones) {
+                    zone.render(renderer, camera);
+                }
                 drawRocks(rocks, camera, renderer);
                 for (const SandBed& bed : sandBeds) {
                     drawSandBed(bed, camera, renderer);
@@ -1446,10 +1180,10 @@ int main() {
 
                 drawMagnetCone(magnet, input.pullActive, camera, renderer);
                 for (const FishingLine& line : fishingLines) {
-                    drawFishingLine(line, camera, renderer);
+                    line.render(renderer, camera);
                 }
                 if (!cavesCheckpoint.unlocked) {
-                    drawFishingLine(cavesCheckpoint.nextLine, camera, renderer);
+                    cavesCheckpoint.nextLine.render(renderer, camera);
                 }
                 drawCircle(magnet.body->GetPosition(), kMagnetRadius, 0.3f, 0.7f, 1.0f, camera, renderer);
                 drawCheckpoint(cavesCheckpoint, camera, renderer);

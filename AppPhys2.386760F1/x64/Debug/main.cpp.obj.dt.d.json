@@ -400,7 +400,9 @@
             "d:\\iacademy\\emc 21\\appphys2\\vsprojects\\assignment4\\src\\physics\\physicsconstants.h",
             "d:\\iacademy\\emc 21\\appphys2\\vsprojects\\assignment4\\src\\graphics\\camera.h",
             "d:\\iacademy\\emc 21\\appphys2\\vsprojects\\assignment4\\src\\entities\\particlesystem.h",
-            "d:\\iacademy\\emc 21\\appphys2\\vsprojects\\assignment4\\src\\physics\\contactlistener.h"
+            "d:\\iacademy\\emc 21\\appphys2\\vsprojects\\assignment4\\src\\physics\\contactlistener.h",
+            "d:\\iacademy\\emc 21\\appphys2\\vsprojects\\assignment4\\src\\entities\\currentzone.h",
+            "d:\\iacademy\\emc 21\\appphys2\\vsprojects\\assignment4\\src\\entities\\fishingline.h"
         ],
         "ImportedModules": [],
         "ImportedHeaderUnits": []
