@@ -47,7 +47,12 @@ D:\iAcademy\EMC 21\AppPhys2\VSProjects\Assignment4\src\core\glfw_context.cpp;D:\
 D:\iAcademy\EMC 21\AppPhys2\VSProjects\Assignment4\src\core\input.cpp;D:\iAcademy\EMC 21\AppPhys2\VSProjects\Assignment4\AppPhys2.386760F1\x64\Debug\input.obj
 D:\iAcademy\EMC 21\AppPhys2\VSProjects\Assignment4\src\core\window.cpp;D:\iAcademy\EMC 21\AppPhys2\VSProjects\Assignment4\AppPhys2.386760F1\x64\Debug\window.obj
 D:\iAcademy\EMC 21\AppPhys2\VSProjects\Assignment4\src\draw.cpp;D:\iAcademy\EMC 21\AppPhys2\VSProjects\Assignment4\AppPhys2.386760F1\x64\Debug\draw.obj
+D:\iAcademy\EMC 21\AppPhys2\VSProjects\Assignment4\src\entities\Checkpoint.cpp;D:\iAcademy\EMC 21\AppPhys2\VSProjects\Assignment4\AppPhys2.386760F1\x64\Debug\Checkpoint.obj
+D:\iAcademy\EMC 21\AppPhys2\VSProjects\Assignment4\src\entities\CurrentZone.cpp;D:\iAcademy\EMC 21\AppPhys2\VSProjects\Assignment4\AppPhys2.386760F1\x64\Debug\CurrentZone.obj
+D:\iAcademy\EMC 21\AppPhys2\VSProjects\Assignment4\src\entities\FishingLine.cpp;D:\iAcademy\EMC 21\AppPhys2\VSProjects\Assignment4\AppPhys2.386760F1\x64\Debug\FishingLine.obj
+D:\iAcademy\EMC 21\AppPhys2\VSProjects\Assignment4\src\entities\Magnet.cpp;D:\iAcademy\EMC 21\AppPhys2\VSProjects\Assignment4\AppPhys2.386760F1\x64\Debug\Magnet.obj
 D:\iAcademy\EMC 21\AppPhys2\VSProjects\Assignment4\src\entities\ParticleSystem.cpp;D:\iAcademy\EMC 21\AppPhys2\VSProjects\Assignment4\AppPhys2.386760F1\x64\Debug\ParticleSystem.obj
+D:\iAcademy\EMC 21\AppPhys2\VSProjects\Assignment4\src\entities\SandBed.cpp;D:\iAcademy\EMC 21\AppPhys2\VSProjects\Assignment4\AppPhys2.386760F1\x64\Debug\SandBed.obj
 D:\iAcademy\EMC 21\AppPhys2\VSProjects\Assignment4\src\glad.c;D:\iAcademy\EMC 21\AppPhys2\VSProjects\Assignment4\AppPhys2.386760F1\x64\Debug\glad.obj
 D:\iAcademy\EMC 21\AppPhys2\VSProjects\Assignment4\src\graphics\Camera.cpp;D:\iAcademy\EMC 21\AppPhys2\VSProjects\Assignment4\AppPhys2.386760F1\x64\Debug\Camera.obj
 D:\iAcademy\EMC 21\AppPhys2\VSProjects\Assignment4\src\graphics\Renderer.cpp;D:\iAcademy\EMC 21\AppPhys2\VSProjects\Assignment4\AppPhys2.386760F1\x64\Debug\Renderer.obj

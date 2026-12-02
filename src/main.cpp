@@ -5,12 +5,10 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <deque>
 #include <exception>
 #include <iostream>
-#include <string>
 #include <vector>
-#include<deque>
-#include<random>
 
 #define NOMINMAX
 #include <windows.h>
@@ -19,38 +17,20 @@
 #include "core/glfw_context.h"
 #include "core/input.h"
 #include "core/window.h"
-#include "graphics/Renderer.h"
-#include "physics/PhysicsConstants.h"
-#include "graphics/Camera.h"
-#include "entities/ParticleSystem.h"
-#include "physics/ContactListener.h"
+#include "entities/Checkpoint.h"
 #include "entities/CurrentZone.h"
 #include "entities/FishingLine.h"
+#include "entities/Magnet.h"
+#include "entities/ParticleSystem.h"
+#include "entities/SandBed.h"
+#include "graphics/Camera.h"
+#include "graphics/Renderer.h"
+#include "physics/ContactListener.h"
+#include "physics/PhysicsConstants.h"
 
 using namespace game;
 
 namespace {
-	
-
-    struct Magnet {
-        b2Body* body = nullptr;
-        b2Vec2 pos{ 0.0f, 0.0f };
-        b2Vec2 vel{ 0.0f, 0.0f };
-        b2Vec2 acc{ 0.0f, 0.0f };
-        b2Vec2 aimDir{ 1.0f, 0.0f };
-        float dockPauseTimer = 0.0f;
-        bool wasDockPaused = false;
-        float repelPulseTimer = 0.0f; // Counts down from kRepelPulseDuration when repelling
-    };
-
-    struct SandBed {
-        b2Body* container = nullptr; // Static bottom support under this sand shelf
-        std::vector<b2Body*> nodes;  // Dynamic top surface nodes
-        float startX = 0.0f;
-        float endX = 0.0f;
-        float restY = kSandRestY;
-        float floorY = kSandFloorY;
-    };
 
     struct RockBox {
         b2Body* body = nullptr;
@@ -61,39 +41,16 @@ namespace {
         float b = 0.35f;
     };
 
-    struct Checkpoint {
-        b2Body* sensorBody = nullptr;
-        b2Vec2 pos{ 0.0f, 0.0f };
-        int depositedCount = 0;
-        bool unlocked = false;
-        FishingLine nextLine; // Pre-spawned frozen line waiting at this checkpoint
-    };
-
-    void drawBoxBody(const b2Body* body, float halfWidth, float halfHeight, float r, float g, float b, const game::Camera& camera, const gfx::Renderer& renderer) {
+    void drawBoxBody(const b2Body* body, float halfWidth, float halfHeight, float r, float g, float b,
+                     const game::Camera& camera, const gfx::Renderer& renderer) {
         b2Vec2 position = body->GetPosition();
         renderer.drawBox(camera.metersToPixelsX(position.x), camera.metersToPixelsY(position.y),
-            halfWidth * 2.0f * kPixelsPerMeter, halfHeight * 2.0f * kPixelsPerMeter,
-            -body->GetAngle(), r, g, b);
-    }
-
-    b2Body* createStaticBox(b2World& world, float x, float y, float halfWidth, float halfHeight) {
-        b2BodyDef bodyDef;
-        bodyDef.position.Set(x, y);
-        b2Body* body = world.CreateBody(&bodyDef);
-
-        b2PolygonShape shape;
-        shape.SetAsBox(halfWidth, halfHeight);
-
-        b2FixtureDef fixtureDef;
-        fixtureDef.shape = &shape;
-        fixtureDef.friction = 0.6f;
-        fixtureDef.filter.categoryBits = kCategoryGround;
-        body->CreateFixture(&fixtureDef);
-        return body;
+                         halfWidth * 2.0f * kPixelsPerMeter, halfHeight * 2.0f * kPixelsPerMeter,
+                         -body->GetAngle(), r, g, b);
     }
 
     RockBox createRockBox(b2World& world, float centerX, float centerY,
-        float halfWidth, float halfHeight, float angleRad = 0.0f) {
+                          float halfWidth, float halfHeight, float angleRad = 0.0f) {
         RockBox rock;
         rock.halfWidth = halfWidth;
         rock.halfHeight = halfHeight;
@@ -110,7 +67,7 @@ namespace {
         b2FixtureDef fixtureDef;
         fixtureDef.shape = &shape;
         fixtureDef.friction = 0.7f;
-        fixtureDef.filter.categoryBits = kCategoryGround; // Blocks magnet raycasts & snags fishing line
+        fixtureDef.filter.categoryBits = kCategoryGround;
         rock.body->CreateFixture(&fixtureDef);
 
         return rock;
@@ -122,21 +79,8 @@ namespace {
         }
     }
 
-    // A line is a thin box laid between two points.
-    void drawLine(b2Vec2 start, b2Vec2 end, float r, float g, float b,
-        const game::Camera& camera,
-        const gfx::Renderer& renderer) {
-        renderer.drawLinePx(
-            camera.metersToPixelsX(start.x),
-            camera.metersToPixelsY(start.y),
-            camera.metersToPixelsX(end.x),
-            camera.metersToPixelsY(end.y),
-            kLineThickness, r, g, b
-        );
-    }
-
     void drawCircle(b2Vec2 center, float radius, float r, float g, float b,
-        const game::Camera& camera, const gfx::Renderer& renderer) {
+                    const game::Camera& camera, const gfx::Renderer& renderer) {
         renderer.drawCirclePx(
             camera.metersToPixelsX(center.x),
             camera.metersToPixelsY(center.y),
@@ -144,56 +88,6 @@ namespace {
             r, g, b
         );
     }
-
-    void drawSandBed(const SandBed& bed, const game::Camera& camera, const gfx::Renderer& renderer  ) {
-        if (bed.nodes.size() < 2) return;
-
-        float bottomPxY = camera.metersToPixelsY(bed.floorY - 0.5f);
-        float startPxX = camera.metersToPixelsX(bed.startX);
-        float endPxX = camera.metersToPixelsX(bed.endX);
-        float spacingPx = (endPxX - startPxX) / static_cast<float>(bed.nodes.size() - 1);
-
-        // 1. Fill sand columns clamped strictly within [startPxX, endPxX]
-        for (size_t i = 0; i < bed.nodes.size(); ++i) {
-            b2Vec2 pos = bed.nodes[i]->GetPosition();
-            float surfaceY = pos.y + kSandNodeRadius;
-            float topPxY = camera.metersToPixelsY(surfaceY);
-            float heightPx = std::max(0.0f, bottomPxY - topPxY);
-            float centerPxY = topPxY + heightPx * 0.5f;
-
-            float nodePxX = camera.metersToPixelsX(pos.x);
-            float colLeftPx = (i == 0) ? startPxX : std::max(startPxX, nodePxX - spacingPx * 0.5f);
-            float colRightPx = (i == bed.nodes.size() - 1) ? endPxX : std::min(endPxX, nodePxX + spacingPx * 0.5f);
-            float clampedWidthPx = std::max(0.0f, colRightPx - colLeftPx) + 0.5f;
-            float clampedCenterPxX = (colLeftPx + colRightPx) * 0.5f;
-
-            renderer.drawBox(clampedCenterPxX, centerPxY, clampedWidthPx, heightPx,
-                0.0f, 0.76f, 0.65f, 0.42f);
-        }
-
-        // 2. Draw solid dark rock core matching the exact static collider bounds
-        float shelfWidth = bed.endX - bed.startX;
-        float coreBottomY = bed.floorY - 0.5f;
-        float coreTopY = bed.restY - kSandNodeRadius * 0.5f;
-        float coreCenterY = (coreBottomY + coreTopY) * 0.5f;
-        float coreHeight = coreTopY - coreBottomY;
-        float rockCenterX = (bed.startX + bed.endX) * 0.5f;
-
-        renderer.drawBox(camera.metersToPixelsX(rockCenterX), camera.metersToPixelsY(coreCenterY),
-            shelfWidth * kPixelsPerMeter, coreHeight * kPixelsPerMeter, 0.0f, 0.28f, 0.30f, 0.35f);
-
-        // 3. Draw top sand crust line flush with the left and right edges
-        for (size_t i = 0; i < bed.nodes.size() - 1; ++i) {
-            b2Vec2 p1 = bed.nodes[i]->GetPosition();
-            b2Vec2 p2 = bed.nodes[i + 1]->GetPosition();
-            if (i == 0) p1.x = bed.startX;
-            if (i + 1 == bed.nodes.size() - 1) p2.x = bed.endX;
-            p1.y += kSandNodeRadius;
-            p2.y += kSandNodeRadius;
-            drawLine(p1, p2, 0.88f, 0.78f, 0.52f, camera, renderer);
-        }
-    }
-
 
     b2BodyDef makeUnderwaterBodyDef(b2Vec2 position, float gravityScale = 1.0f) {
         b2BodyDef def;
@@ -226,314 +120,6 @@ namespace {
         return body;
     }
 
-    Magnet createMagnet(b2World& world, b2Vec2 startPos) {
-        b2BodyDef bodyDef;
-        bodyDef.type = b2_dynamicBody;   // Collides with static ground & walls
-        bodyDef.position = startPos;
-        bodyDef.gravityScale = 0.0f;     // Neutrally buoyant (won't sink)
-        bodyDef.fixedRotation = false;   // Allow magnet to rotate toward mouse aim
-        bodyDef.angularDamping = 10.0f;  // Prevents wild spinning when bumped
-        bodyDef.bullet = true;           // Prevents tunneling at max speed
-        b2Body* body = world.CreateBody(&bodyDef);
-
-        b2CircleShape shape;
-        shape.m_radius = kMagnetRadius;
-
-        b2FixtureDef fixtureDef;
-        fixtureDef.shape = &shape;
-        fixtureDef.density = 5.0f;       // Heavy enough not to get pushed around easily by small balls
-        fixtureDef.friction = 0.2f;      // Low friction so it slides smoothly along ground/walls
-        fixtureDef.filter.categoryBits = kCategoryBall;
-        body->CreateFixture(&fixtureDef);
-
-        Magnet magnet;
-        magnet.body = body;
-        magnet.pos = startPos;
-        return magnet;
-    }
-
-    void updateMagnetVerlet(Magnet& magnet, const gfx::InputState& input, const game::Camera& camera, float dt) {
-        // 1. Update aim direction toward mouse cursor
-        b2Vec2 mouseWorldPos(camera.pixelsToMetersX(input.mousePixelPos.x),
-            camera.pixelsToMetersY(input.mousePixelPos.y));
-        b2Vec2 toMouse = mouseWorldPos - magnet.body->GetPosition();
-        if (toMouse.LengthSquared() > 0.0001f) {
-            toMouse.Normalize();
-            magnet.aimDir = toMouse;
-        }
-
-        if (magnet.repelPulseTimer > 0.0f) {
-            magnet.repelPulseTimer = std::max(0.0f, magnet.repelPulseTimer - dt);
-        }
-
-        // Rotate magnet body toward aimDir so welded objects orbit with it
-        float targetAngle = std::atan2(magnet.aimDir.y, magnet.aimDir.x);
-        float angleDiff = targetAngle - magnet.body->GetAngle();
-        // Wrap angleDiff into [-pi, pi] so the magnet always takes the shortest turn
-        while (angleDiff > kPi) angleDiff -= 2.0f * kPi;
-        while (angleDiff < -kPi) angleDiff += 2.0f * kPi;
-
-        constexpr float kMaxTurnSpeed = 18.0f; // rad/s
-        float angularVel = std::clamp(angleDiff / dt, -kMaxTurnSpeed, kMaxTurnSpeed);
-        magnet.body->SetAngularVelocity(angularVel);
-
-        // Freeze linear movement while docked
-        if (magnet.dockPauseTimer > 0.0f) {
-            magnet.dockPauseTimer = std::max(0.0f, magnet.dockPauseTimer - dt);
-            magnet.wasDockPaused = true;
-            magnet.vel.SetZero();
-            magnet.acc.SetZero();
-            magnet.body->SetLinearVelocity(b2Vec2(0.0f, 0.0f));
-            return;
-        }
-
-        // Launch downward right as the dock pause finishes
-        if (magnet.wasDockPaused) {
-            magnet.wasDockPaused = false;
-            constexpr float kPostDockPlungeSpeed = -12.0f; // Adjust downward push strength (m/s)
-            magnet.vel.Set(0.0f, kPostDockPlungeSpeed);
-            magnet.body->SetLinearVelocity(magnet.vel);
-        }
-
-
-        // 2. Velocity Verlet Step 1: Half-step velocity & full-step position
-        magnet.vel = magnet.body->GetLinearVelocity();
-
-        b2Vec2 halfVel = magnet.vel + 0.5f * dt * magnet.acc;
-        magnet.pos += dt * halfVel;
-
-        // 3. Compute new acceleration (WASD thrust minus water drag)
-        b2Vec2 thrust = kMagnetAccel * input.move;
-        b2Vec2 drag = -kMagnetDrag * halfVel;
-        b2Vec2 newAcc = thrust + drag;
-
-        // 4. Velocity Verlet Step 2: Complete velocity update & clamp to max speed
-        magnet.vel = halfVel + 0.5f * dt * newAcc;
-        magnet.acc = newAcc;
-
-        float speed = magnet.vel.Length();
-        if (input.move.LengthSquared() > 0.0f && speed > kMagnetMaxSpeed) {
-            magnet.vel *= (kMagnetMaxSpeed / speed);
-        }
-
-        // 5. Sync velocity with Box2D body
-        magnet.body->SetLinearVelocity(magnet.vel);
-    }
-
-
-    class MagnetConeRayCallback : public b2RayCastCallback {
-    public:
-        b2Body* hitMagneticBody = nullptr;
-        float closestFraction = 1.0f;
-
-        float ReportFixture(b2Fixture* fixture, const b2Vec2& point,
-            const b2Vec2& normal, float fraction) override {
-            if (fixture->IsSensor()) {
-                return -1.0f; // Ignore sensors
-            }
-
-            b2Body* body = fixture->GetBody();
-            uint16 category = fixture->GetFilterData().categoryBits;
-
-            // Walls block the ray completely at this distance
-            if (category == kCategoryGround) {
-                hitMagneticBody = nullptr;
-                closestFraction = fraction;
-                return fraction;
-            }
-
-            // Record magnetic bodies and clip the ray to their surface
-            auto* data = reinterpret_cast<BodyData*>(body->GetUserData().pointer);
-            if (data && data->isMagnetic) {
-                hitMagneticBody = body;
-                closestFraction = fraction;
-                return fraction;
-            }
-
-            return -1.0f; // Ignore non-magnetic balls, sand, and fishing line
-        }
-    };
-
-    void drawMagnetCone(const Magnet& magnet, bool active, const game::Camera& camera, const gfx::Renderer& renderer) {
-        b2Vec2 origin = magnet.body->GetPosition();
-        float baseAngle = std::atan2(magnet.aimDir.y, magnet.aimDir.x);
-        float leftAngle = baseAngle + kMagnetConeHalfAngleRad;
-        float rightAngle = baseAngle - kMagnetConeHalfAngleRad;
-        constexpr int kArcSegments = 10;
-
-        // 1. Outward Repel Shockwave (Right Click / E)
-        if (magnet.repelPulseTimer > 0.0f) {
-            // progress goes from 0.0 (just fired) -> 1.0 (reached outer edge)
-            float progress = 1.0f - (magnet.repelPulseTimer / kRepelPulseDuration);
-            float shockRadius = kMagnetRadius + progress * (kMagnetPullRadius - kMagnetRadius);
-
-            // Bright cyan-white shockwave color
-            float r = 0.55f;
-            float g = 0.92f;
-            float b = 1.00f;
-
-            for (int i = 0; i < kArcSegments; ++i) {
-                float t1 = static_cast<float>(i) / static_cast<float>(kArcSegments);
-                float t2 = static_cast<float>(i + 1) / static_cast<float>(kArcSegments);
-                float a1 = rightAngle + t1 * (leftAngle - rightAngle);
-                float a2 = rightAngle + t2 * (leftAngle - rightAngle);
-
-                b2Vec2 p1(origin.x + shockRadius * std::cos(a1),
-                    origin.y + shockRadius * std::sin(a1));
-                b2Vec2 p2(origin.x + shockRadius * std::cos(a2),
-                    origin.y + shockRadius * std::sin(a2));
-                drawLine(p1, p2, r, g, b, camera, renderer);
-            }
-        }
-
-        // 2. Idle aim indicator when not pulling
-        if (!active) {
-            if (magnet.repelPulseTimer <= 0.0f) {
-                drawLine(origin, origin + 1.0f * magnet.aimDir, 0.35f, 0.65f, 0.90f, camera, renderer);
-            }
-            return;
-        }
-
-        // 3. Faint outer cone guide rails while pulling
-        b2Vec2 leftEnd(origin.x + kMagnetPullRadius * std::cos(leftAngle),
-            origin.y + kMagnetPullRadius * std::sin(leftAngle));
-        b2Vec2 rightEnd(origin.x + kMagnetPullRadius * std::cos(rightAngle),
-            origin.y + kMagnetPullRadius * std::sin(rightAngle));
-        drawLine(origin, leftEnd, 0.15f, 0.40f, 0.65f, camera, renderer);
-        drawLine(origin, rightEnd, 0.15f, 0.40f, 0.65f, camera, renderer);
-
-        // 4. Inward pulsing blue pull waves
-        constexpr int kWaveCount = 4;
-        constexpr float kPulseSpeed = 1.6f;
-        float time = static_cast<float>(glfwGetTime()) * kPulseSpeed;
-
-        for (int w = 0; w < kWaveCount; ++w) {
-            float phase = std::fmod(time + static_cast<float>(w) / static_cast<float>(kWaveCount), 1.0f);
-            float waveRadius = kMagnetPullRadius - phase * (kMagnetPullRadius - kMagnetRadius);
-
-            float intensity = std::sin(phase * kPi);
-            float r = 0.15f + 0.25f * intensity;
-            float g = 0.50f + 0.40f * intensity;
-            float b = 0.85f + 0.15f * intensity;
-
-            for (int i = 0; i < kArcSegments; ++i) {
-                float t1 = static_cast<float>(i) / static_cast<float>(kArcSegments);
-                float t2 = static_cast<float>(i + 1) / static_cast<float>(kArcSegments);
-                float a1 = rightAngle + t1 * (leftAngle - rightAngle);
-                float a2 = rightAngle + t2 * (leftAngle - rightAngle);
-
-                b2Vec2 p1(origin.x + waveRadius * std::cos(a1),
-                    origin.y + waveRadius * std::sin(a1));
-                b2Vec2 p2(origin.x + waveRadius * std::cos(a2),
-                    origin.y + waveRadius * std::sin(a2));
-                drawLine(p1, p2, r, g, b, camera, renderer);
-            }
-        }
-    }
-
-
-
-
-    std::vector<b2Body*> findMagneticTargetsInCone(b2World& world, const Magnet& magnet) {
-        std::vector<b2Body*> targets;
-        b2Vec2 origin = magnet.body->GetPosition();
-        float baseAngle = std::atan2(magnet.aimDir.y, magnet.aimDir.x);
-
-        for (int i = 0; i < kMagnetRayCount; ++i) {
-            float t = -1.0f + 2.0f * static_cast<float>(i) / static_cast<float>(kMagnetRayCount - 1);
-            float rayAngle = baseAngle + t * kMagnetConeHalfAngleRad;
-
-            b2Vec2 endPoint(origin.x + kMagnetPullRadius * std::cos(rayAngle),
-                origin.y + kMagnetPullRadius * std::sin(rayAngle));
-
-            MagnetConeRayCallback callback;
-            world.RayCast(&callback, origin, endPoint);
-
-            if (callback.hitMagneticBody != nullptr) {
-                if (std::find(targets.begin(), targets.end(), callback.hitMagneticBody) == targets.end()) {
-                    targets.push_back(callback.hitMagneticBody);
-                }
-            }
-        }
-
-        return targets;
-    }
-
-
-    void applyMagnetField(b2World& world, Magnet& magnet,
-        std::vector<b2Joint*>& attachedJoints, const gfx::InputState& input) {
-        b2Vec2 magnetPos = magnet.body->GetPosition();
-
-        // 1. PUNT / REPEL (Right Click or E)
-        if (input.repelTriggered) {
-            magnet.repelPulseTimer = kRepelPulseDuration;
-            if (!attachedJoints.empty()) {
-                for (b2Joint* joint : attachedJoints) {
-                    b2Body* heldBody = joint->GetBodyB();
-                    world.DestroyJoint(joint);
-
-                    // Launch straight along mouse aim direction from the front of the magnet
-                    b2Vec2 launchPos = magnetPos + (kMagnetRadius + kBallRadius + 0.05f) * magnet.aimDir;
-                    heldBody->SetTransform(launchPos, heldBody->GetAngle());
-                    heldBody->SetLinearVelocity(magnet.vel);
-                    heldBody->ApplyLinearImpulseToCenter(kMagnetPuntImpulse * magnet.aimDir, true);
-                }
-                attachedJoints.clear();
-                return;
-            }
-            else {
-                // Repel only bodies hit by the ±15° mouse-aimed ray fan
-                std::vector<b2Body*> targets = findMagneticTargetsInCone(world, magnet);
-                for (b2Body* target : targets) {
-                    float dist = (target->GetPosition() - magnetPos).Length();
-                    float falloff = std::max(0.0f, 1.0f - (dist / kMagnetPullRadius));
-                    target->ApplyLinearImpulseToCenter((kMagnetPuntImpulse * falloff) * magnet.aimDir, true);
-                }
-                return;
-            }
-        }
-
-        // 2. DROP GENTLY (Neither pull nor repel active)
-        if (!input.pullActive) {
-            for (b2Joint* joint : attachedJoints) {
-                world.DestroyJoint(joint);
-            }
-            attachedJoints.clear();
-            return;
-        }
-
-        // 3. PULL & HOLD (Only bodies hit by the ±15° mouse-aimed ray fan)
-        std::vector<b2Body*> targets = findMagneticTargetsInCone(world, magnet);
-        for (b2Body* target : targets) {
-            bool alreadyAttached = false;
-            for (b2Joint* joint : attachedJoints) {
-                if (joint->GetBodyB() == target) {
-                    alreadyAttached = true;
-                    break;
-                }
-            }
-            if (alreadyAttached) continue;
-
-            b2Vec2 targetPos = target->GetPosition();
-            b2Vec2 toMagnet = magnetPos - targetPos;
-            float dist = toMagnet.Length();
-
-            if (dist <= kMagnetSnapDist) {
-                b2WeldJointDef weldDef;
-                weldDef.Initialize(magnet.body, target, targetPos);
-                weldDef.collideConnected = false;
-                attachedJoints.push_back(world.CreateJoint(&weldDef));
-                continue;
-            }
-
-            if (dist > 0.001f) {
-                toMagnet.Normalize();
-                float falloff = std::max(0.0f, 1.0f - (dist / kMagnetPullRadius));
-                target->ApplyForceToCenter((kMagnetPullStrength * falloff) * toMagnet, true);
-            }
-        }
-    }
-
     void createWorldShaftWalls(b2World& world) {
         b2BodyDef wallBodyDef;
         wallBodyDef.position.Set(0.0f, 0.0f);
@@ -550,273 +136,24 @@ namespace {
         float midY = (topY + bottomY) * 0.5f;
         float halfHeight = (topY - bottomY) * 0.5f;
 
-        // Left shaft wall (from surface all the way to the Depths)
         boxShape.SetAsBox(0.5f, halfHeight, b2Vec2(-0.5f, midY), 0.0f);
         walls->CreateFixture(&wallFix);
 
-        // Right shaft wall
         boxShape.SetAsBox(0.5f, halfHeight, b2Vec2(kWorldWidth + 0.5f, midY), 0.0f);
         walls->CreateFixture(&wallFix);
 
-        // Bottom-most floor at the very bottom of the Depths
         boxShape.SetAsBox(kWorldWidth * 0.5f, 0.5f, b2Vec2(kWorldWidth * 0.5f, bottomY - 0.5f), 0.0f);
         walls->CreateFixture(&wallFix);
     }
 
-    SandBed createSandBed(b2World& world, float startX, float endX, float restY,
-        float thickness = kDefaultSandThickness) {
-        SandBed bed;
-        bed.startX = startX;
-        bed.endX = endX;
-        bed.restY = restY;
-        // Since drawSandBed and coreBottomY use (floorY - 0.5f), this sets exact total thickness:
-        bed.floorY = (restY - thickness) + 0.5f;
-
-        float width = endX - startX;
-        float centerX = (startX + endX) * 0.5f;
-
-        // 1. Static rock/packed-sand core underneath the top deformable sand layer
-        // Spans from (floorY - 0.5f) all the way up to (restY - kSandNodeRadius * 0.5f)
-        // so nothing can slip sideways underneath the sand bed at cave openings
-        b2BodyDef containerDef;
-        containerDef.position.Set(0.0f, 0.0f);
-        bed.container = world.CreateBody(&containerDef);
-
-        float coreBottomY = bed.floorY - 0.5f;
-        float coreTopY = restY - kSandNodeRadius * 0.5f;
-        float coreCenterY = (coreBottomY + coreTopY) * 0.5f;
-        float coreHalfHeight = (coreTopY - coreBottomY) * 0.5f;
-
-        b2PolygonShape boxShape;
-        b2FixtureDef wallFix;
-        wallFix.shape = &boxShape;
-        wallFix.friction = 0.8f;
-        wallFix.filter.categoryBits = kCategoryGround;
-
-        boxShape.SetAsBox(width * 0.5f, coreHalfHeight, b2Vec2(centerX, coreCenterY), 0.0f);
-        bed.container->CreateFixture(&wallFix);
-
-        // 2. Spawn sand nodes inset by kSandNodeRadius so circle edges stay flush with [startX, endX]
-        float insetStartX = startX + kSandNodeRadius;
-        float insetEndX = endX - kSandNodeRadius;
-        float insetWidth = std::max(0.1f, insetEndX - insetStartX);
-
-        int nodeCount = std::max(2, static_cast<int>(std::round(insetWidth / 0.5f)) + 1);
-        float spacing = insetWidth / static_cast<float>(nodeCount - 1);
-
-        b2CircleShape nodeShape;
-        nodeShape.m_radius = kSandNodeRadius;
-
-        b2FixtureDef nodeFix;
-        nodeFix.shape = &nodeShape;
-        nodeFix.density = 4.0f;
-        nodeFix.friction = 0.9f;
-        nodeFix.restitution = 0.0f;
-        nodeFix.filter.categoryBits = kCategorySand;
-
-        for (int i = 0; i < nodeCount; ++i) {
-            float x = insetStartX + i * spacing;
-            b2BodyDef nodeDef = makeUnderwaterBodyDef(b2Vec2(x, restY), 0.0f);
-            nodeDef.linearDamping = kSandLinearDamping;
-            nodeDef.fixedRotation = true;
-
-            b2Body* node = world.CreateBody(&nodeDef);
-            node->CreateFixture(&nodeFix);
-            bed.nodes.push_back(node);
-
-            b2PrismaticJointDef prismDef;
-            prismDef.Initialize(bed.container, node, node->GetPosition(), b2Vec2(0.0f, 1.0f));
-            prismDef.enableLimit = true;
-            prismDef.lowerTranslation = -(restY - (bed.floorY + 0.5f + kSandNodeRadius));
-            prismDef.upperTranslation = 1.5f;
-            world.CreateJoint(&prismDef);
-        }
-
-        // 3. Connect adjacent nodes with damped springs
-        for (int i = 0; i < nodeCount - 1; ++i) {
-            b2DistanceJointDef springDef;
-            springDef.Initialize(bed.nodes[i], bed.nodes[i + 1],
-                bed.nodes[i]->GetPosition(), bed.nodes[i + 1]->GetPosition());
-            b2LinearStiffness(springDef.stiffness, springDef.damping,
-                kSandSpringHz, kSandDampingRatio,
-                bed.nodes[i], bed.nodes[i + 1]);
-            springDef.collideConnected = false;
-            world.CreateJoint(&springDef);
-        }
-
-        // Pin both shelf ends to the static shelf container
-        auto pinEdgeNode = [&](b2Body* edgeNode) {
-            b2DistanceJointDef edgeSpring;
-            edgeSpring.Initialize(bed.container, edgeNode,
-                edgeNode->GetPosition(), edgeNode->GetPosition());
-            b2LinearStiffness(edgeSpring.stiffness, edgeSpring.damping,
-                kSandSpringHz, kSandDampingRatio,
-                bed.container, edgeNode);
-            world.CreateJoint(&edgeSpring);
-            };
-        pinEdgeNode(bed.nodes.front());
-        pinEdgeNode(bed.nodes.back());
-
-        return bed;
-    }
-
-    void updateSandBed(SandBed& bed) {
-        for (b2Body* node : bed.nodes) {
-            float displacement = bed.restY - node->GetPosition().y;
-            if (std::abs(displacement) > 0.001f) {
-                node->ApplyForceToCenter(b2Vec2(0.0f, displacement * kSandRestoreStiffness), true);
-            }
-        }
-    }
-
-    Checkpoint createCheckpoint(b2World& world, b2Vec2 zonePos) {
-        Checkpoint cp;
-        cp.pos = zonePos;
-
-        b2BodyDef bodyDef;
-        bodyDef.type = b2_staticBody;
-        bodyDef.position = zonePos;
-        cp.sensorBody = world.CreateBody(&bodyDef);
-
-        b2PolygonShape shape;
-        shape.SetAsBox(kCheckpointHalfWidth, kCheckpointHalfHeight);
-
-        b2FixtureDef fixtureDef;
-        fixtureDef.shape = &shape;
-        fixtureDef.isSensor = true;
-        fixtureDef.filter.categoryBits = kCategorySensor;
-        cp.sensorBody->CreateFixture(&fixtureDef);
-
-        // Pre-spawn frozen line coiled at the checkpoint center
-        cp.nextLine = FishingLine(world, zonePos, nullptr);
-        cp.nextLine.setFrozen(true);
-
-        return cp;
-    }
-
-    void updateCheckpoint(b2World& world, Checkpoint& cp, std::vector<b2Body*>& balls,
-        std::vector<b2Joint*>& attachedJoints, std::vector<FishingLine>& fishingLines,
-        Magnet& magnet) {
-        if (cp.unlocked) return;
-
-        std::vector<b2Body*> toDeposit;
-
-        for (b2ContactEdge* edge = cp.sensorBody->GetContactList(); edge; edge = edge->next) {
-            if (!edge->contact->IsTouching()) continue;
-
-            b2Body* other = edge->other;
-            auto* data = reinterpret_cast<BodyData*>(other->GetUserData().pointer);
-            if (data && data->isMagnetic) {
-                if (std::find(toDeposit.begin(), toDeposit.end(), other) == toDeposit.end()) {
-                    toDeposit.push_back(other);
-                }
-            }
-        }
-
-        for (b2Body* ball : toDeposit) {
-            for (auto it = attachedJoints.begin(); it != attachedJoints.end(); ) {
-                if ((*it)->GetBodyB() == ball) {
-                    world.DestroyJoint(*it);
-                    it = attachedJoints.erase(it);
-                }
-                else {
-                    ++it;
-                }
-            }
-
-            balls.erase(std::remove(balls.begin(), balls.end(), ball), balls.end());
-            world.DestroyBody(ball);
-
-            cp.depositedCount++;
-        }
-
-        if (cp.depositedCount >= kCheckpointRequiredTrash) {
-            b2Vec2 magPos = magnet.body->GetPosition();
-            b2Vec2 toCenter = cp.pos - magPos;
-            float distToCenter = toCenter.Length();
-
-            bool insideSensor = (std::abs(toCenter.x) <= kCheckpointHalfWidth &&
-                std::abs(toCenter.y) <= kCheckpointHalfHeight);
-
-            if (distToCenter <= kCheckpointCenterRadius) {
-                cp.unlocked = true;
-
-                magnet.body->SetTransform(cp.pos, magnet.body->GetAngle());
-                magnet.body->SetLinearVelocity(b2Vec2(0.0f, 0.0f));
-                magnet.pos = cp.pos;
-                magnet.vel.SetZero();
-                magnet.acc.SetZero();
-                magnet.dockPauseTimer = 1.5f;
-
-                // 1. Detach old line from magnet and attach its tip to the checkpoint
-                FishingLine& currentLine = fishingLines.back();
-                currentLine.detachTip(world);
-                currentLine.attachTip(world, cp.sensorBody);
-
-                // 2. Unfreeze checkpoint's waiting line, attach it to the magnet, and add to vector
-                cp.nextLine.setFrozen(false);
-                cp.nextLine.attachTip(world, magnet.body);
-                fishingLines.push_back(std::move(cp.nextLine));
-            }
-            else if (insideSensor && distToCenter > 0.001f) {
-                toCenter.Normalize();
-                constexpr float kDockPullSpeed = 2.0f;
-                b2Vec2 currentVel = magnet.body->GetLinearVelocity();
-                b2Vec2 targetVel = kDockPullSpeed * toCenter;
-                magnet.body->SetLinearVelocity(0.9f * currentVel + 0.1f * targetVel);
-            }
-        }
-    }
-
-
-    void drawCheckpoint(const Checkpoint& cp, const game::Camera& camera, const gfx::Renderer& renderer) {
-        bool readyToUnlock = (!cp.unlocked && cp.depositedCount >= kCheckpointRequiredTrash);
-
-        float r = cp.unlocked ? 0.2f : (readyToUnlock ? 0.2f : 0.95f);
-        float g = cp.unlocked ? 0.9f : (readyToUnlock ? 0.8f : 0.75f);
-        float b = cp.unlocked ? 0.4f : (readyToUnlock ? 1.0f : 0.2f);
-
-        b2Vec2 tl(cp.pos.x - kCheckpointHalfWidth, cp.pos.y + kCheckpointHalfHeight);
-        b2Vec2 tr(cp.pos.x + kCheckpointHalfWidth, cp.pos.y + kCheckpointHalfHeight);
-        b2Vec2 br(cp.pos.x + kCheckpointHalfWidth, cp.pos.y - kCheckpointHalfHeight);
-        b2Vec2 bl(cp.pos.x - kCheckpointHalfWidth, cp.pos.y - kCheckpointHalfHeight);
-
-        // Draw deposit zone outline
-        drawLine(tl, tr, r, g, b, camera, renderer);
-        drawLine(tr, br, r, g, b, camera, renderer);
-        drawLine(br, bl, r, g, b, camera, renderer);
-        drawLine(bl, tl, r, g, b, camera, renderer);
-
-        // Draw center docking ring when 5 trash are submitted
-        if (readyToUnlock) {
-            drawCircle(cp.pos, kCheckpointCenterRadius, 0.2f, 0.9f, 1.0f, camera, renderer);
-            drawCircle(cp.pos, 0.1f, 0.2f, 0.9f, 1.0f, camera, renderer); // Optional bullseye dot in center
-        }
-
-        // Draw 5 progress pips above the checkpoint
-        float pipSpacing = 0.45f;
-        float startX = cp.pos.x - ((kCheckpointRequiredTrash - 1) * pipSpacing * 0.5f);
-        float pipY = cp.pos.y + kCheckpointHalfHeight + 0.45f;
-
-        for (int i = 0; i < kCheckpointRequiredTrash; ++i) {
-            b2Vec2 pipPos(startX + i * pipSpacing, pipY);
-            if (i < cp.depositedCount) {
-                drawCircle(pipPos, 0.14f, 0.2f, 1.0f, 0.45f, camera, renderer); // Filled green pip
-            }
-            else {
-                drawCircle(pipPos, 0.14f, 0.45f, 0.45f, 0.5f, camera, renderer); // Empty gray pip
-            }
-        }
-    }
-
-    void drawOffscreenAnchorIndicator(const std::vector<FishingLine>& fishingLines, const game::Camera& camera, const gfx::Renderer& renderer) {
+    void drawOffscreenAnchorIndicator(const std::vector<FishingLine>& fishingLines,
+                                      const game::Camera& camera, const gfx::Renderer& renderer) {
         if (fishingLines.empty() || fishingLines.back().anchor() == nullptr) return;
 
         b2Vec2 anchorPos = fishingLines.back().anchor()->GetPosition();
         float px = camera.metersToPixelsX(anchorPos.x);
         float py = camera.metersToPixelsY(anchorPos.y);
 
-        // Only draw if anchor is outside the visible screen
         if (px >= 0.0f && px <= static_cast<float>(kWindowWidth) &&
             py >= 0.0f && py <= static_cast<float>(kWindowHeight)) {
             return;
@@ -827,106 +164,79 @@ namespace {
         float clampedPy = std::clamp(py, marginPx, static_cast<float>(kWindowHeight) - marginPx);
 
         b2Vec2 indicatorWorld(camera.pixelsToMetersX(clampedPx), camera.pixelsToMetersY(clampedPy));
-        drawCircle(indicatorWorld, 0.25f, 1.0f, 0.85f, 0.3f, camera, renderer); // Gold buoy indicator at screen edge
+        drawCircle(indicatorWorld, 0.25f, 1.0f, 0.85f, 0.3f, camera, renderer);
     }
 
     void buildShallowsLevel(b2World& world,
-        std::vector<RockBox>& rocks,
-        std::vector<SandBed>& sandBeds,
-        std::vector<CurrentZone>& currentZones,
-        std::deque<BodyData>& bodyDataList,
-        std::vector<b2Body*>& balls,
-        Checkpoint& outCavesCheckpoint) {
+                            std::vector<RockBox>& rocks,
+                            std::vector<SandBed>& sandBeds,
+                            std::vector<CurrentZone>& currentZones,
+                            std::deque<BodyData>& bodyDataList,
+                            std::vector<b2Body*>& balls,
+                            Checkpoint& outCavesCheckpoint) {
         auto spawnTrash = [&](float x, float y, bool isMagnetic) {
             bodyDataList.push_back(BodyData{ .isMagnetic = isMagnetic });
             balls.push_back(createBall(world, b2Vec2(x, y), &bodyDataList.back()));
-            };
+        };
 
-        // 1. Tall Left Sand Plateau (custom thickness = 19.5m so it reaches all the way down to y = 0.0f)
-        sandBeds.push_back(createSandBed(world, 0.0f, 12.5f, 19.5f, 19.5f));
+        sandBeds.emplace_back(world, 0.0f, 12.5f, 19.5f, 19.5f);
+        sandBeds.emplace_back(world, 12.5f, kCaveEntranceStartX, kSandRestY);
+        sandBeds.emplace_back(world, kCaveEntranceEndX, kWorldWidth, kSandRestY);
+        sandBeds.emplace_back(world, 19.5f, kWorldWidth, 19.5f);
+        sandBeds.emplace_back(world, 12.5f, 24.0f, 13.0f);
+        sandBeds.emplace_back(world, 15.0f, 22.0f, 8.0f);
+        sandBeds.emplace_back(world, 34.0f, kWorldWidth, 11.0f);
 
-        // 2. Bottom Split Sand Bed (uses standard thickness)
-        sandBeds.push_back(createSandBed(world, 12.5f, kCaveEntranceStartX, kSandRestY));
-        sandBeds.push_back(createSandBed(world, kCaveEntranceEndX, kWorldWidth, kSandRestY));
-
-        // 3. Top-Right Elevated Sand Shelf (uses standard thickness)
-        sandBeds.push_back(createSandBed(world, 19.5f, kWorldWidth, 19.5f));
-
-        // 4. Mid-Left Sand Shelf (uses standard thickness)
-        sandBeds.push_back(createSandBed(world, 12.5f, 24.0f, 13.0f));
-
-        // 5. Lower-Middle Sand Shelf (uses standard thickness)
-        sandBeds.push_back(createSandBed(world, 15.0f, 22.0f, 8.0f));
-
-        // 6. Small Right Wall Sand Ledge (uses standard thickness)
-        sandBeds.push_back(createSandBed(world, 34.0f, kWorldWidth, 11.0f));
-
-        // 7. Gray Rock Structures:
-        // L-shaped rock hook hanging under the Mid-Left Sand Shelf (holds Trash #4)
-        rocks.push_back(createRockBox(world, 18.2f, 11.0f, 0.65f, 1.0f));  // Vertical stem
-        rocks.push_back(createRockBox(world, 17.3f, 10.0f, 1.55f, 0.25f)); // Horizontal lip
-
-        // Tall vertical gray rock pillar next to the lower sand shelf
+        rocks.push_back(createRockBox(world, 18.2f, 11.0f, 0.65f, 1.0f));
+        rocks.push_back(createRockBox(world, 17.3f, 10.0f, 1.55f, 0.25f));
         rocks.push_back(createRockBox(world, 22.8f, 5.75f, 0.8f, 2.5f));
 
-        // 8. Four Alternating Vertical Current Loops above the Top-Right Sand Shelf
-        // Alternating Clockwise (false) and Counter-Clockwise (true) so adjacent edges flow together
         constexpr float loopStartX = 22.8f;
         constexpr float loopSpacingX = 3.3f;
         constexpr float loopCenterY = 23.3f;
         for (int i = 0; i < 4; ++i) {
-            bool ccw = (i % 2 == 1); // Loop 0: CW, Loop 1: CCW, Loop 2: CW, Loop 3: CCW
+            bool ccw = (i % 2 == 1);
             currentZones.emplace_back(
                 b2Vec2(loopStartX + i * loopSpacingX, loopCenterY),
-                1.55f,  // radiusX
-                3.5f,   // radiusY
-                3.8f,   // flowSpeed
-                3.8f,   // grip
-                ccw,    // counterClockwise
-                24      // particleCount
+                1.55f, 3.5f, 3.8f, 3.8f, ccw, 24
             );
         }
 
-        // 9. Place the 5 Magnetic Trash Pieces matching your sketch:
-        spawnTrash(5.5f, 20.5f, true);   // #1: Atop the tall left sand plateau
-        spawnTrash(36.0f, 19.8f, true);  // #2: Past the 4 alternating currents on the upper-right shelf
-        spawnTrash(35.8f, 12.3f, true);  // #3: On the small right wall sand ledge
-        spawnTrash(16.4f, 8.8f, true);   // #4: Tucked inside the gray L-hook
-        spawnTrash(18.5f, 3.8f, true);   // #5: Tucked under the lower thin sand shelf
+        spawnTrash(5.5f, 20.5f, true);
+        spawnTrash(36.0f, 19.8f, true);
+        spawnTrash(35.8f, 12.3f, true);
+        spawnTrash(16.4f, 8.8f, true);
+        spawnTrash(18.5f, 3.8f, true);
 
-        // 10. Checkpoint filling the bottom-right chute opening
-        outCavesCheckpoint = createCheckpoint(world, b2Vec2(kCaveEntranceCenterX, kSandRestY));
+        outCavesCheckpoint = Checkpoint(world, b2Vec2(kCaveEntranceCenterX, kSandRestY));
     }
 
-
-    void updateSceneLighting(const Magnet& magnet, const Checkpoint& cavesCheckpoint, const std::vector<b2Body*>& balls, bool magnetPulling, const game::Camera& camera, const gfx::Renderer& renderer) {
-        // 1. Depth-based ambient light: bright in Shallows (y >= 0), dark in Caves & Depths
+    void updateSceneLighting(const Magnet& magnet, const Checkpoint& cavesCheckpoint,
+                             const std::vector<b2Body*>& balls, bool magnetPulling,
+                             const game::Camera& camera, const gfx::Renderer& renderer) {
         float depthRatio = std::clamp(-camera.position().y / (-kCameraMinY), 0.0f, 1.0f);
-        float ambientR = 0.85f - 0.72f * depthRatio; // 0.85 in Shallows -> 0.13 in Depths
-        float ambientG = 0.92f - 0.76f * depthRatio; // 0.92 in Shallows -> 0.16 in Depths
-        float ambientB = 1.00f - 0.75f * depthRatio; // 1.00 in Shallows -> 0.25 in Depths
+        float ambientR = 0.85f - 0.72f * depthRatio;
+        float ambientG = 0.92f - 0.76f * depthRatio;
+        float ambientB = 1.00f - 0.75f * depthRatio;
 
-        // Also darken the water background color smoothly as you descend
         glClearColor(0.18f * ambientR, 0.32f * ambientG, 0.38f * ambientB, 1.0f);
 
         std::vector<gfx::Light2D> lights;
         lights.reserve(16);
 
-        b2Vec2 magPos = magnet.body->GetPosition();
+        b2Vec2 magPos = magnet.position();
         float magPxX = camera.metersToPixelsX(magPos.x);
         float magPxY = camera.metersToPixelsY(magPos.y);
 
-        // 2. Magnet personal halo (soft 360° glow around the player)
         lights.push_back(gfx::Light2D{
             .x = magPxX,
             .y = magPxY,
             .radius = 4.5f * kPixelsPerMeter,
             .r = 0.45f, .g = 0.80f, .b = 1.0f,
             .intensity = 0.65f,
-            .coneCos = -1.0f // Point light
-            });
+            .coneCos = -1.0f
+        });
 
-        // 3. Magnet directional spotlight beam (brighter & wider when pulling!)
         float beamRangeMeters = magnetPulling ? (kMagnetPullRadius * 1.6f) : (kMagnetPullRadius * 1.1f);
         float beamHalfAngleRad = magnetPulling ? (kMagnetConeHalfAngleRad * 1.3f) : (22.0f * kPi / 180.0f);
         lights.push_back(gfx::Light2D{
@@ -935,24 +245,22 @@ namespace {
             .radius = beamRangeMeters * kPixelsPerMeter,
             .r = 0.65f, .g = 0.92f, .b = 1.0f,
             .intensity = magnetPulling ? 1.35f : 0.85f,
-            .dirX = magnet.aimDir.x,
-            .dirY = -magnet.aimDir.y, // Flip Y for screen pixel space
+            .dirX = magnet.aimDir().x,
+            .dirY = -magnet.aimDir().y,
             .coneCos = std::cos(beamHalfAngleRad)
-            });
+        });
 
-        // 4. Checkpoint beacon glow
         lights.push_back(gfx::Light2D{
-            .x = camera.metersToPixelsX(cavesCheckpoint.pos.x),
-            .y = camera.metersToPixelsY(cavesCheckpoint.pos.y),
+            .x = camera.metersToPixelsX(cavesCheckpoint.position().x),
+            .y = camera.metersToPixelsY(cavesCheckpoint.position().y),
             .radius = 5.5f * kPixelsPerMeter,
-            .r = cavesCheckpoint.unlocked ? 0.3f : 1.0f,
-            .g = cavesCheckpoint.unlocked ? 1.0f : 0.75f,
-            .b = cavesCheckpoint.unlocked ? 0.5f : 0.25f,
+            .r = cavesCheckpoint.unlocked() ? 0.3f : 1.0f,
+            .g = cavesCheckpoint.unlocked() ? 1.0f : 0.75f,
+            .b = cavesCheckpoint.unlocked() ? 0.5f : 0.25f,
             .intensity = 0.95f,
             .coneCos = -1.0f
-            });
+        });
 
-        // 5. Subtle red/orange glint on magnetic trash so players can spot it in dark caves
         for (const b2Body* ball : balls) {
             if (lights.size() >= 16) break;
             auto* data = reinterpret_cast<BodyData*>(ball->GetUserData().pointer);
@@ -965,7 +273,7 @@ namespace {
                     .r = 1.0f, .g = 0.35f, .b = 0.30f,
                     .intensity = 0.55f,
                     .coneCos = -1.0f
-                    });
+                });
             }
         }
 
@@ -978,10 +286,8 @@ namespace {
         float closestFraction = 1.0f;
 
         float ReportFixture(b2Fixture* fixture, const b2Vec2& point,
-            const b2Vec2& normal, float fraction) override {
+                            const b2Vec2&, float fraction) override {
             if (fixture->IsSensor()) return -1.0f;
-
-            // Only solid rock/ground walls cast hard shadows
             if (fixture->GetFilterData().categoryBits == kCategoryGround) {
                 hitPoint = point;
                 closestFraction = fraction;
@@ -991,15 +297,14 @@ namespace {
         }
     };
 
-    std::vector<float> buildVisibilityPolygonPixels(b2World& world, 
-        b2Vec2 originWorld, 
-        const std::vector<RockBox>& rocks, 
-        const std::vector<SandBed>& sandBeds, 
-        const game::Camera& camera) {
+    std::vector<float> buildVisibilityPolygonPixels(b2World& world,
+                                                    b2Vec2 originWorld,
+                                                    const std::vector<RockBox>& rocks,
+                                                    const std::vector<SandBed>& sandBeds,
+                                                    const game::Camera& camera) {
         std::vector<float> angles;
         angles.reserve(rocks.size() * 12 + sandBeds.size() * 12 + 48);
 
-        // 1. Add 36 evenly spaced ring angles so open-water visibility forms a smooth circle
         constexpr int kRingSamples = 36;
         for (int i = 0; i < kRingSamples; ++i) {
             float a = -kPi + (2.0f * kPi * static_cast<float>(i)) / static_cast<float>(kRingSamples);
@@ -1007,7 +312,6 @@ namespace {
         }
 
         auto addCornerAngles = [&](b2Vec2 corner) {
-            // Skip corners outside kMaxVisRadius so rays stay tightly focused
             if ((corner - originWorld).LengthSquared() > (kMaxVisRadius + 1.0f) * (kMaxVisRadius + 1.0f)) {
                 return;
             }
@@ -1015,9 +319,8 @@ namespace {
             angles.push_back(baseAngle - 0.0015f);
             angles.push_back(baseAngle);
             angles.push_back(baseAngle + 0.0015f);
-            };
+        };
 
-        // 2. Add transformed corners of nearby RockBoxes
         for (const RockBox& rock : rocks) {
             b2Vec2 localCorners[4] = {
                 { -rock.halfWidth, -rock.halfHeight },
@@ -1030,20 +333,14 @@ namespace {
             }
         }
 
-        // 3. Add corners of nearby SandBed static cores
         for (const SandBed& bed : sandBeds) {
-            float coreBottom = bed.floorY - 0.5f;
-            float coreTop = bed.restY - kSandNodeRadius * 0.5f;
-            addCornerAngles(b2Vec2(bed.startX, coreBottom));
-            addCornerAngles(b2Vec2(bed.endX, coreBottom));
-            addCornerAngles(b2Vec2(bed.endX, coreTop));
-            addCornerAngles(b2Vec2(bed.startX, coreTop));
+            for (const b2Vec2& corner : bed.getCoreCorners()) {
+                addCornerAngles(corner);
+            }
         }
 
-        // 4. Sort rays counter-clockwise around the magnet
         std::sort(angles.begin(), angles.end());
 
-        // 5. Cast rays capped at kMaxVisRadius
         std::vector<float> fanPixels;
         fanPixels.reserve((angles.size() + 2) * 2);
         fanPixels.push_back(camera.metersToPixelsX(originWorld.x));
@@ -1051,7 +348,7 @@ namespace {
 
         for (float angle : angles) {
             b2Vec2 endPoint(originWorld.x + kMaxVisRadius * std::cos(angle),
-                originWorld.y + kMaxVisRadius * std::sin(angle));
+                            originWorld.y + kMaxVisRadius * std::sin(angle));
 
             ShadowRayCallback callback;
             callback.hitPoint = endPoint;
@@ -1061,7 +358,6 @@ namespace {
             fanPixels.push_back(camera.metersToPixelsY(callback.hitPoint.y));
         }
 
-        // Close the triangle fan loop back to the first hit point
         if (fanPixels.size() >= 4) {
             fanPixels.push_back(fanPixels[2]);
             fanPixels.push_back(fanPixels[3]);
@@ -1094,27 +390,20 @@ int main() {
         std::vector<SandBed> sandBeds;
         std::deque<BodyData> bodyDataList;
         std::vector<b2Body*> balls;
-        std::vector<b2Joint*> attachedJoints;
         Checkpoint cavesCheckpoint;
         std::vector<CurrentZone> currentZones;
 
         bool fogOfWarEnabled = true;
         buildShallowsLevel(world, rocks, sandBeds, currentZones, bodyDataList, balls, cavesCheckpoint);
 
-        // Spawn right at the rod anchor
         b2Vec2 rodAnchorPos(kRodAnchorX, kRodAnchorY);
-        Magnet magnet = createMagnet(world, rodAnchorPos);
+        Magnet magnet(world, rodAnchorPos, kCategoryBall);
+        magnet.setVelocity(b2Vec2(0.0f, -20.0f));
 
         game::Camera camera(kWindowWidth, kWindowHeight, kPixelsPerMeter);
 
-        // Plunge the magnet downward at a fixed speed to start the game
-        b2Vec2 plungeVelocity(0.0f, -20.0f);
-        magnet.vel = plungeVelocity;
-        magnet.body->SetLinearVelocity(plungeVelocity);
-
         std::vector<FishingLine> fishingLines;
-        fishingLines.emplace_back(world, rodAnchorPos, magnet.body);
-
+        fishingLines.emplace_back(world, rodAnchorPos, magnet.body());
 
         glClearColor(0.2f, 0.3f, 0.3f, 1.0f);
 
@@ -1133,38 +422,37 @@ int main() {
 
             accumulator += frameTime;
             while (accumulator >= kStepDt) {
-                updateMagnetVerlet(magnet, input, camera, kStepDt);
-                applyMagnetField(world, magnet, attachedJoints, input);
+                magnet.updateMovement(input, camera, kStepDt);
+                magnet.applyMagneticField(world, input);
                 for (SandBed& bed : sandBeds) {
-                    updateSandBed(bed);
+                    bed.update();
                 }
                 for (auto& zone : currentZones) {
                     zone.update(magnet, balls, kStepDt);
                 }
                 world.Step(kStepDt, kVelocityIterations, kPositionIterations);
+
                 b2Vec2 anchorPos = (!fishingLines.empty() && fishingLines.back().anchor() != nullptr)
                     ? fishingLines.back().anchor()->GetPosition()
-                    : magnet.body->GetPosition();
-                camera.update(magnet.body->GetPosition(), anchorPos, kStepDt);
+                    : magnet.position();
+                camera.update(magnet.position(), anchorPos, kStepDt);
 
                 particles.update(kStepDt);
-                updateCheckpoint(world, cavesCheckpoint, balls, attachedJoints, fishingLines, magnet);
-                magnet.pos = magnet.body->GetPosition();
-                magnet.vel = magnet.body->GetLinearVelocity();
+                cavesCheckpoint.update(world, balls, magnet, fishingLines);
+                magnet.syncFromBody();
                 accumulator -= kStepDt;
             }
 
-            updateSceneLighting(magnet, cavesCheckpoint, balls, input.pullActive, camera, renderer);  
+            updateSceneLighting(magnet, cavesCheckpoint, balls, input.pullActive, camera, renderer);
             glClear(GL_COLOR_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
 
-            // Helper lambda to draw all world geometry
             auto renderWorldGeometry = [&]() {
                 for (const auto& zone : currentZones) {
                     zone.render(renderer, camera);
                 }
                 drawRocks(rocks, camera, renderer);
                 for (const SandBed& bed : sandBeds) {
-                    drawSandBed(bed, camera, renderer);
+                    bed.render(renderer, camera);
                 }
                 particles.render(renderer, camera);
 
@@ -1172,25 +460,23 @@ int main() {
                     auto* data = reinterpret_cast<BodyData*>(ball->GetUserData().pointer);
                     if (data && data->isMagnetic) {
                         drawCircle(ball->GetPosition(), kBallRadius, 1.0f, 0.35f, 0.35f, camera, renderer);
-                    }
-                    else {
+                    } else {
                         drawCircle(ball->GetPosition(), kBallRadius, 0.6f, 0.6f, 0.65f, camera, renderer);
                     }
                 }
 
-                drawMagnetCone(magnet, input.pullActive, camera, renderer);
                 for (const FishingLine& line : fishingLines) {
                     line.render(renderer, camera);
                 }
-                if (!cavesCheckpoint.unlocked) {
-                    cavesCheckpoint.nextLine.render(renderer, camera);
+                if (!cavesCheckpoint.unlocked()) {
+                    cavesCheckpoint.nextLine().render(renderer, camera);
                 }
-                drawCircle(magnet.body->GetPosition(), kMagnetRadius, 0.3f, 0.7f, 1.0f, camera, renderer);
-                drawCheckpoint(cavesCheckpoint, camera, renderer);
+                magnet.render(renderer, camera, input.pullActive, static_cast<float>(now));
+                cavesCheckpoint.render(renderer, camera);
                 drawOffscreenAnchorIndicator(fishingLines, camera, renderer);
-                };
+            };
 
-            // PASS 1: Draw entire scene with ambient depth light only (shadowed baseline)
+            // PASS 1: Ambient depth baseline
             float depthRatio = std::clamp(-camera.position().y / (-kCameraMinY), 0.0f, 1.0f);
             float ambR = 0.90f - 0.78f * depthRatio;
             float ambG = 0.95f - 0.80f * depthRatio;
@@ -1199,40 +485,40 @@ int main() {
             renderer.setLighting(ambR * shadowDim, ambG * shadowDim, ambB * shadowDim, {});
             renderWorldGeometry();
 
-            // PASS 2: Write magnet's raycast visibility polygon into the Stencil Buffer
+            // PASS 2: Stencil visibility polygon
             glEnable(GL_STENCIL_TEST);
             glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
             glStencilFunc(GL_ALWAYS, 1, 0xFF);
             glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
 
             std::vector<float> visFan = buildVisibilityPolygonPixels(
-                world, magnet.body->GetPosition(), rocks, sandBeds, camera);
+                world, magnet.position(), rocks, sandBeds, camera);
             renderer.drawTriangleFan(visFan, 1.0f, 1.0f, 1.0f, 1.0f);
 
-            // PASS 3: Re-render scene with full spotlight & quick radial fade into fog
+            // PASS 3: Spotlight & radial fog fade
             glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
             glStencilFunc(GL_EQUAL, 1, 0xFF);
             glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
 
-            b2Vec2 magWorld = magnet.body->GetPosition();
+            b2Vec2 magWorld = magnet.position();
             renderer.setFogFade(fogOfWarEnabled,
-                camera.metersToPixelsX(magWorld.x),
-                camera.metersToPixelsY(magWorld.y),
-                kInnerVisRadius * kPixelsPerMeter,
-                kMaxVisRadius * kPixelsPerMeter,
-                kFogR, kFogG, kFogB);
+                                camera.metersToPixelsX(magWorld.x),
+                                camera.metersToPixelsY(magWorld.y),
+                                kInnerVisRadius * kPixelsPerMeter,
+                                kMaxVisRadius * kPixelsPerMeter,
+                                kFogR, kFogG, kFogB);
 
             updateSceneLighting(magnet, cavesCheckpoint, balls, input.pullActive, camera, renderer);
             renderWorldGeometry();
 
-            // PASS 4: Fill everything outside the visibility polygon (stencil != 1) with matching fog
+            // PASS 4: Outer fog fill
             renderer.setFogFade(false, 0.0f, 0.0f, 0.0f, 0.0f, kFogR, kFogG, kFogB);
             if (fogOfWarEnabled) {
                 glStencilFunc(GL_NOTEQUAL, 1, 0xFF);
                 renderer.setLighting(1.0f, 1.0f, 1.0f, {});
                 renderer.drawBox(kWindowWidth * 0.5f, kWindowHeight * 0.5f,
-                    static_cast<float>(kWindowWidth), static_cast<float>(kWindowHeight),
-                    0.0f, kFogR, kFogG, kFogB);
+                                 static_cast<float>(kWindowWidth), static_cast<float>(kWindowHeight),
+                                 0.0f, kFogR, kFogG, kFogB);
             }
 
             glDisable(GL_STENCIL_TEST);
@@ -1240,10 +526,8 @@ int main() {
             window.swapBuffers();
             window.pollEvents();
         }
-
-    }
-    catch (const std::exception& e) {
-        std::cerr << e.what() << '\n';
+    } catch (const std::exception& e) {
+        std::cerr << e.what() <<' ';
         return EXIT_FAILURE;
     }
 

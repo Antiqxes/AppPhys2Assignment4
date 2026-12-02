@@ -197,7 +197,12 @@
     <ClCompile Include="src\core\input.cpp" />
     <ClCompile Include="src\core\window.cpp" />
     <ClCompile Include="src\draw.cpp" />
+    <ClCompile Include="src\entities\Checkpoint.cpp" />
+    <ClCompile Include="src\entities\CurrentZone.cpp" />
+    <ClCompile Include="src\entities\FishingLine.cpp" />
+    <ClCompile Include="src\entities\Magnet.cpp" />
     <ClCompile Include="src\entities\ParticleSystem.cpp" />
+    <ClCompile Include="src\entities\SandBed.cpp" />
     <ClCompile Include="src\glad.c" />
     <ClCompile Include="src\graphics\Camera.cpp" />
     <ClCompile Include="src\graphics\Renderer.cpp" />
