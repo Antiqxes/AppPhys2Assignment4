@@ -44,11 +44,11 @@ namespace game {
             b2BodyDef segDef;
             segDef.type = b2_dynamicBody;
             segDef.position = segCenter;
-            segDef.gravityScale = 0.05f;
-            segDef.angularDamping = kWaterAngularDamping;
-            segDef.bullet = true;
             segDef.angle = segAngle;
             segDef.linearDamping = 2.0f;
+            segDef.angularDamping = kWaterAngularDamping;
+            segDef.gravityScale = 0.05f;
+            segDef.bullet = true;
 
             b2Body* segment = world.CreateBody(&segDef);
             segment->CreateFixture(&segFixture);
@@ -126,26 +126,35 @@ namespace game {
             world.DestroyBody(anchor_);
             anchor_ = nullptr;
         }
+        tipJoint_ = nullptr;
+        attachedBody_ = nullptr;
     }
 
     void FishingLine::render(const gfx::Renderer& renderer, const Camera& camera) const {
         if (segments_.empty() || !anchor_) return;
 
-        auto drawSeg = [&](b2Vec2 a, b2Vec2 b) {
-            b2Vec2 pa = camera.metersToPixels(a);
-            b2Vec2 pb = camera.metersToPixels(b);
-            renderer.drawLinePx(pa.x, pa.y, pb.x, pb.y, kLineThickness, 0.85f, 0.9f, 0.95f);
-        };
-
         b2Vec2 prevPos = anchor_->GetPosition();
         for (const b2Body* seg : segments_) {
             b2Vec2 currPos = seg->GetPosition();
-            drawSeg(prevPos, currPos);
+            renderer.drawLinePx(
+                camera.metersToPixelsX(prevPos.x),
+                camera.metersToPixelsY(prevPos.y),
+                camera.metersToPixelsX(currPos.x),
+                camera.metersToPixelsY(currPos.y),
+                kLineThickness, 0.85f, 0.9f, 0.95f
+            );
             prevPos = currPos;
         }
 
         if (attachedBody_) {
-            drawSeg(prevPos, attachedBody_->GetPosition());
+            b2Vec2 tipPos = attachedBody_->GetPosition();
+            renderer.drawLinePx(
+                camera.metersToPixelsX(prevPos.x),
+                camera.metersToPixelsY(prevPos.y),
+                camera.metersToPixelsX(tipPos.x),
+                camera.metersToPixelsY(tipPos.y),
+                kLineThickness, 0.85f, 0.9f, 0.95f
+            );
         }
     }
 

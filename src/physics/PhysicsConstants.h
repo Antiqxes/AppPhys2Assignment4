@@ -32,6 +32,9 @@ namespace game {
     constexpr uint16 kCategoryLine = 0x0010;
     constexpr uint16 kCategorySand = 0x0020;
 
+    // Game Timer
+	constexpr float kGameDuration = 20.0f;
+    
     // Trash / Balls
     constexpr float kBallRadius = 0.2f;
     constexpr float kBallDensity = 3.0f;

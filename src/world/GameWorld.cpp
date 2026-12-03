@@ -19,7 +19,6 @@ namespace {
         }
     };
 
-    // Raycast from magnet to a point on a breakable rock to find the true closest solid hit
     class WallLineOfSightCallback : public b2RayCastCallback {
     public:
         explicit WallLineOfSightCallback(const b2Body* target) : targetBody(target) {}
@@ -54,6 +53,8 @@ namespace game {
                                     bodyDataList_, balls_, checkpoints_);
         LevelBuilder::buildCaves(world_, rocks_, sandBeds_, currentZones_,
                                  bodyDataList_, balls_, checkpoints_);
+        LevelBuilder::buildDepths(world_, rocks_, sandBeds_, currentZones_, pistons_,
+                                  bodyDataList_, balls_, checkpoints_);
 
         b2Vec2 rodAnchorPos(kRodAnchorX, kRodAnchorY);
         magnet_ = std::make_unique<Magnet>(world_, rodAnchorPos, kCategoryBall);
@@ -62,7 +63,26 @@ namespace game {
         fishingLines_.emplace_back(world_, rodAnchorPos, magnet_->body());
     }
 
+    void GameWorld::detachActiveLine() {
+        if (!fishingLines_.empty()) {
+            fishingLines_.back().detachTip(world_);
+        }
+    }
+
     void GameWorld::update(const gfx::InputState& input, float dt) {
+        if (input.detachLineTriggered) {
+            detachActiveLine();
+        }
+
+        if (status_ != GameStatus::Play) return;
+
+        timer_ -= dt;
+        if (timer_ <= 0.0f) {
+            timer_ = 0.0f;
+            status_ = GameStatus::Lose;
+            return;
+        }
+
         magnet_->updateMovement(input, camera_, dt);
         magnet_->applyMagneticField(world_, input);
 
@@ -71,6 +91,9 @@ namespace game {
         }
         for (CurrentZone& zone : currentZones_) {
             zone.update(*magnet_, balls_, dt);
+        }
+        for (Piston& piston : pistons_) {
+            piston.update(dt);
         }
 
         world_.Step(dt, kVelocityIterations, kPositionIterations);
@@ -86,6 +109,11 @@ namespace game {
             cp.update(world_, balls_, *magnet_, fishingLines_);
         }
         magnet_->syncFromBody();
+
+        // Unlocking the final checkpoint in the Depths wins the game and pauses the world
+        if (!checkpoints_.empty() && checkpoints_.back().unlocked()) {
+            status_ = GameStatus::Win;
+        }
     }
 
     void GameWorld::cleanupDestroyedRocks() {
@@ -134,7 +162,7 @@ namespace game {
         updateSceneLighting(renderer, pullActive);
         renderWorldGeometry(renderer, pullActive, timeSeconds);
 
-        // PASS 4: Fill area outside visibility polygon with solid fog (blacking out unlit rock interiors)
+        // PASS 4: Fill area outside visibility polygon with solid fog
         renderer.setFogFade(false, 0.0f, 0.0f, 0.0f, 0.0f, kFogR, kFogG, kFogB);
         if (fogOfWarEnabled_) {
             glStencilFunc(GL_NOTEQUAL, 1, 0xFF);
@@ -144,8 +172,7 @@ namespace game {
                              static_cast<float>(renderer.screenHeight()),
                              0.0f, kFogR, kFogG, kFogB);
 
-            // PASS 5: Draw ONLY the cracks of breakable walls that are BOTH within kMaxVisRadius
-            // AND have an unobstructed raycast line of sight (light never passes through solid rock!)
+            // PASS 5: Draw ONLY the cracks of breakable walls within kMaxVisRadius + unobstructed LOS
             glStencilFunc(GL_ALWAYS, 1, 0xFF);
             renderer.setFogFade(true, magPx.x, magPx.y,
                                 kInnerVisRadius * kPixelsPerMeter,
@@ -204,7 +231,6 @@ namespace game {
 
         b2Vec2 magWorld = magnet_->position();
 
-        // Match the exact water background color at the current camera depth
         float depthRatio = std::clamp(-camera_.position().y / (-kCameraMinY), 0.0f, 1.0f);
         float ambientR = 0.85f - 0.72f * depthRatio;
         float ambientG = 0.92f - 0.76f * depthRatio;
@@ -302,6 +328,9 @@ namespace game {
         for (const RockBox& rock : rocks_) {
             if (rock.destroyed || rock.body == nullptr) continue;
             renderRockBox(renderer, rock);
+        }
+        for (const Piston& piston : pistons_) {
+            piston.render(renderer, camera_);
         }
         for (const SandBed& bed : sandBeds_) {
             bed.render(renderer, camera_);
@@ -425,7 +454,7 @@ namespace game {
     std::vector<float> GameWorld::buildVisibilityPolygonPixels() const {
         b2Vec2 originWorld = magnet_->position();
         std::vector<float> angles;
-        angles.reserve(rocks_.size() * 12 + sandBeds_.size() * 12 + 48);
+        angles.reserve(rocks_.size() * 12 + sandBeds_.size() * 12 + pistons_.size() * 12 + 48);
 
         constexpr int kRingSamples = 36;
         for (int i = 0; i < kRingSamples; ++i) {
@@ -447,6 +476,17 @@ namespace game {
                 {  rock.halfWidth,  rock.halfHeight }, { -rock.halfWidth, rock.halfHeight }
             };
             for (const b2Vec2& lc : localCorners) addCornerAngles(rock.body->GetWorldPoint(lc));
+        }
+
+        for (const Piston& piston : pistons_) {
+            b2Body* head = piston.headBody();
+            if (!head) continue;
+            float hw = piston.headHalfWidth();
+            float hh = piston.headHalfHeight();
+            b2Vec2 localCorners[4] = {
+                { -hw, -hh }, { hw, -hh }, { hw, hh }, { -hw, hh }
+            };
+            for (const b2Vec2& lc : localCorners) addCornerAngles(head->GetWorldPoint(lc));
         }
 
         for (const SandBed& bed : sandBeds_) {

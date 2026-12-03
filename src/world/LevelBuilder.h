@@ -6,6 +6,7 @@
 
 #include "entities/Checkpoint.h"
 #include "entities/CurrentZone.h"
+#include "entities/Piston.h"
 #include "entities/SandBed.h"
 #include "physics/PhysicsConstants.h"
 
@@ -40,11 +41,25 @@ namespace game {
                                std::vector<b2Body*>& balls,
                                std::vector<Checkpoint>& checkpoints);
 
+        static void buildDepths(b2World& world,
+                                std::deque<RockBox>& rocks,
+                                std::vector<SandBed>& sandBeds,
+                                std::vector<CurrentZone>& currentZones,
+                                std::vector<Piston>& pistons,
+                                std::deque<BodyData>& bodyDataList,
+                                std::vector<b2Body*>& balls,
+                                std::vector<Checkpoint>& checkpoints);
+
     private:
-        static void addRockBox(b2World& world, std::deque<RockBox>& rocks,
-                               float centerX, float centerY,
-                               float halfWidth, float halfHeight,
-                               float angleRad = 0.0f, bool isDestructible = false);
+        static void addRockBox(b2World& world,
+                               std::deque<RockBox>& rocks,
+                               float centerX,
+                               float centerY,
+                               float halfWidth,
+                               float halfHeight,
+                               float angleRad = 0.0f,
+                               bool isDestructible = false);
+
         static b2Body* createBall(b2World& world, b2Vec2 position, BodyData* data);
     };
 

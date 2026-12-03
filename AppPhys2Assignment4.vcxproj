@@ -202,6 +202,7 @@
     <ClCompile Include="src\entities\FishingLine.cpp" />
     <ClCompile Include="src\entities\Magnet.cpp" />
     <ClCompile Include="src\entities\ParticleSystem.cpp" />
+    <ClCompile Include="src\entities\Piston.cpp" />
     <ClCompile Include="src\entities\SandBed.cpp" />
     <ClCompile Include="src\glad.c" />
     <ClCompile Include="src\graphics\Camera.cpp" />
@@ -274,6 +275,7 @@
     <ClInclude Include="src\entities\FishingLine.h" />
     <ClInclude Include="src\entities\Magnet.h" />
     <ClInclude Include="src\entities\ParticleSystem.h" />
+    <ClInclude Include="src\entities\Piston.h" />
     <ClInclude Include="src\entities\SandBed.h" />
     <ClInclude Include="src\graphics\Camera.h" />
     <ClInclude Include="src\graphics\LightingSystem.h" />

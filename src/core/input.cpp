@@ -41,10 +41,23 @@ namespace gfx {
         input.repelTriggered = repelDown && !wasRepelDown;
         wasRepelDown = repelDown;
 
+        // 5. Toggle Fog of War (F key - fires once per press)
         static bool wasFogKeyDown = false;
         bool fogKeyDown = window.isKeyPressed(GLFW_KEY_F);
         input.toggleFogTriggered = fogKeyDown && !wasFogKeyDown;
         wasFogKeyDown = fogKeyDown;
+
+        // 6. Restart Game (R key - fires once per press)
+        static bool wasRestartKeyDown = false;
+        bool restartKeyDown = window.isKeyPressed(GLFW_KEY_R);
+        input.restartTriggered = restartKeyDown && !wasRestartKeyDown;
+        wasRestartKeyDown = restartKeyDown;
+
+        // 7. Debug: Detach Active Fishing Line (G key - fires once per press)
+        static bool wasDetachKeyDown = false;
+        bool detachKeyDown = window.isKeyPressed(GLFW_KEY_G);
+        input.detachLineTriggered = detachKeyDown && !wasDetachKeyDown;
+        wasDetachKeyDown = detachKeyDown;
 
         return input;
     }

@@ -12,6 +12,8 @@ namespace gfx {
         bool pullActive = false;
         bool repelTriggered = false;
         bool toggleFogTriggered = false;
+        bool restartTriggered = false;
+        bool detachLineTriggered = false;
     };
 
     InputState processInput(Window& window);
