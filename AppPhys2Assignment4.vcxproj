@@ -278,7 +278,6 @@
     <ClInclude Include="src\entities\Piston.h" />
     <ClInclude Include="src\entities\SandBed.h" />
     <ClInclude Include="src\graphics\Camera.h" />
-    <ClInclude Include="src\graphics\LightingSystem.h" />
     <ClInclude Include="src\graphics\Renderer.h" />
     <ClInclude Include="src\physics\ContactListener.h" />
     <ClInclude Include="src\physics\PhysicsConstants.h" />

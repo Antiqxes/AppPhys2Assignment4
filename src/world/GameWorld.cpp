@@ -127,6 +127,7 @@ namespace game {
         }
     }
 
+    //RENDER HERE
     void GameWorld::render(const gfx::Renderer& renderer, bool pullActive, float timeSeconds) const {
         updateSceneLighting(renderer, pullActive);
         glClear(GL_COLOR_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
