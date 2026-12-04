@@ -58,7 +58,7 @@ namespace game {
     constexpr float kRodAnchorX = 150.0f / kPixelsPerMeter;
     constexpr float kRodAnchorY = kWindowHeight / kPixelsPerMeter;
     constexpr float kLineThickness = 2.0f;
-    constexpr int kLineSegments = 54;
+    constexpr int kLineSegments = 64;
     constexpr float kLineSegmentHalfLen = 0.35f;
     constexpr float kLineSegmentHalfThick = 0.04f;
     constexpr float kMaxLineLength = kLineSegments * (kLineSegmentHalfLen * 2.0f);
